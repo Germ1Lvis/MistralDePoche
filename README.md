@@ -1,0 +1,134 @@
+# MistralDePoche
+
+Client Mistral portable en Python pour Windows : discute avec Mistral (ou tes agents personnalisés) **depuis n'importe quelle application**, via le menu contextuel (clic droit).
+
+## ✨ Fonctionnalités
+
+- **Menu contextuel Windows** : sélectionne du texte (navigateur, Word, PowerPoint, CATIA, n'importe quoi) → clic droit → « Discuter avec Mistral »
+- **Fenêtre de chat flottante** : une petite fenêtre toujours au-dessus qui s'ouvre avec le texte sélectionné en contexte
+- **Choix de l'agent** : menu déroulant pour choisir entre Mistral base ou tes agents personnalisés (prompts système définis dans `agents/`)
+- **Cloud ou local** :
+  - API Mistral (cloud) par défaut — réutilise les prompts système de tes agents Le Chat
+  - Fallback/repli automatique (ou forcé) sur **Ollama** en local (100 % offline, pour un PC avec GPU)
+- **Streaming** : les réponses s'affichent au fil de l'eau
+- **Réponse injectable** : bouton pour copier la réponse, ou la coller directement à la place de la sélection (depuis la fenêtre)
+
+## 🚀 Installation
+
+```bash
+# 1. Cloner
+git clone https://github.com/Germ1Lvis/MistralDePoche.git
+cd MistralDePoche
+
+# 2. Dépendances
+pip install -r requirements.txt
+
+# 3. Clé API Mistral (pour le mode cloud)
+#    La clé est lue depuis la variable d'environnement MISTRAL_API_KEY
+set MISTRAL_API_KEY=...    (Windows CMD)
+$env:MISTRAL_API_KEY="..."  (PowerShell)
+
+# 4. Ajouter l'entrée au menu contextuel (à faire une seule fois, en administrateur)
+python context_menu.py install
+```
+
+> ⚠️ Le script `context_menu.py install` modifie le registre Windows (`HKCU\Software\Classes\*\shell\...`, sans droits admin nécessaires pour HKCU). Pour retirer l'entrée : `python context_menu.py uninstall`.
+
+## 🖱️ Utilisation
+
+1. Sélectionne du texte dans n'importe quelle application
+2. Clic droit → **Discuter avec Mistral**
+3. La fenêtre s'ouvre avec :
+   - Le texte sélectionné affiché dans la zone de contexte
+   - Un sélecteur d'agent (ex. *Mistral Base*, *Rédaction Pro*, *Calcul Structure*…)
+   - La zone de discussion, pré-remplie avec un prompt contextuel selon l'application source (Word → « reformulation pro », navigateur → « expliquer ce texte », etc.)
+4. Discute. La réponse peut être copiée en un clic.
+
+Raccourci clavier global alternatif : **Ctrl+Alt+M** (nécessite `keyboard` ; optionnel).
+
+## 🤖 Agents personnalisés
+
+Chaque agent est un fichier JSON dans `agents/`. Réutilise les prompts système de tes agents Le Chat (copie-colle le prompt dans `system_prompt`).
+
+```json
+{
+  "name": "Rédaction Pro",
+  "description": "Expert en rédaction professionnelle",
+  "system_prompt": "Tu es un expert en rédaction professionnelle...",
+  "model_cloud": "mistral-small-latest",
+  "model_local": "mistral:7b",
+  "temperature": 0.3
+}
+```
+
+Le dossier `agents/` livré contient des exemples : `mistral_base.json`, `redaction_pro.json`, `calcul_structure.json`, `vulgarisation.json` (pour PogScience). Pour en ajouter un : crée un nouveau fichier JSON, il apparaîtra automatiquement dans le menu.
+
+## ☁️ Cloud vs local
+
+| | API Mistral (cloud) | Ollama (local) |
+|---|---|---|
+| Accès aux agents | Réutilise tes prompts système (pas de duplication de compte, juste le prompt) | Duplication locale nécessaire |
+| Performance | Meilleure | Dépend du GPU (Mistral 7B : ~8 Go RAM / 4 Go VRAM ; Mixtral 8x7B : ~24 Go RAM) |
+| Coût | Crédits gratuits puis payant | Gratuit |
+| Confidentialité | Données envoyées à Mistral | 100 % local |
+| Hors-ligne | Non | Oui |
+
+Configuration (`config.json`, créé au premier lancement) :
+
+```json
+{
+  "backend": "auto",
+  "mistral_api_key_env": "MISTRAL_API_KEY",
+  "mistral_base_url": "https://api.mistral.ai/v1",
+  "ollama_base_url": "http://localhost:11434",
+  "ollama_model_default": "mistral:7b",
+  "default_agent": "mistral_base"
+}
+```
+
+- `"backend": "auto"` → cloud si clé API présente, sinon local Ollama
+- `"backend": "mistral"` / `"backend": "ollama"` → force le mode
+
+Pour le local : [installe Ollama](https://ollama.com) puis `ollama pull mistral:7b`.
+
+## 📁 Structure
+
+```
+MistralDePoche/
+├── mistraldepoche/
+│   ├── __init__.py
+│   ├── config.py        # Chargement/sauvegarde de la config
+│   ├── agents.py        # Chargement des agents depuis agents/*.json
+│   ├── backends.py      # Backends Mistral API + Ollama (streaming, thread-safe)
+│   ├── capture.py       # Capture du texte sélectionné (Windows) + détection app active
+│   └── app.py           # Fenêtre de chat Tkinter
+├── agents/              # Définitions d'agents (JSON)
+├── tests/
+│   ├── test_config.py
+│   ├── test_agents.py
+│   └── test_backends.py
+├── context_menu.py      # Installation/retrait du menu contextuel Windows
+├── main.py              # Point d'entrée
+├── requirements.txt
+└── README.md
+```
+
+## 🧪 Tests
+
+```bash
+pip install pytest
+pytest
+```
+
+> Les tests se lancent aussi sous Linux (les parties Windows sont skippées/mockées).
+
+## ⚠️ Sécurité
+
+- La clé API n'est **jamais stockée dans un fichier** : lue depuis `MISTRAL_API_KEY` (variable d'environnement)
+- Le mode local Ollama n'écoute que sur `localhost`
+
+## 🗺️ Idées suivantes
+
+- [ ] Extension navigateur pour capturer la sélection sans passer par le presse-papier
+- [ ] Injection directe de la réponse dans Word (via `pywin32`)
+- [ ] Icône dans la barre des tâches avec historique des discussions

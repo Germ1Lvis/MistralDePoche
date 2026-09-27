@@ -1,0 +1,8 @@
+{
+  "name": "Mistral Base",
+  "description": "Mistral sans persona particulière.",
+  "system_prompt": "Tu es Mistral, un assistant utile, direct et bienveillant. Réponds en français par défaut, sauf si l'utilisateur écrit dans une autre langue.",
+  "model_cloud": "mistral-small-latest",
+  "model_local": "mistral:7b",
+  "temperature": 0.7
+}
