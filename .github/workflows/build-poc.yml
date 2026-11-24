@@ -1,6 +1,7 @@
 name: Build POC exe
 
 on:
+  push:
   workflow_dispatch:
 
 permissions:
