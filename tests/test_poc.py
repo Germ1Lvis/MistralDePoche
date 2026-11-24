@@ -75,3 +75,15 @@ def test_apply_api_key(monkeypatch):
 def test_start_global_hotkey_off_windows(monkeypatch):
     monkeypatch.setattr(poc, "IS_WINDOWS", False)
     assert poc.start_global_hotkey(None) is None
+
+
+def test_error_logging_noop_when_not_frozen():
+    import sys
+
+    before = sys.excepthook
+    poc._install_error_logging()
+    assert sys.excepthook is before
+
+
+def test_error_log_path_name():
+    assert poc._error_log_path().name == "MistralDePoche-POC.error.log"

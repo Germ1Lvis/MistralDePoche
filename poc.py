@@ -121,21 +121,73 @@ def start_global_hotkey(app):
     state = {"hook": None, "proc": None}
 
     def callback(code, wParam, lParam):
-        if code == 0 and wParam == WM_KEYDOWN:
-            kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-            ctrl = user32.GetAsyncKeyState(VK_CONTROL) & 0x8000
-            alt = user32.GetAsyncKeyState(VK_MENU) & 0x8000
-            if kb.vkCode == VK_M and ctrl and alt:
-                app.after(0, app.on_hotkey)
+        try:
+            if code == 0 and wParam == WM_KEYDOWN:
+                kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                ctrl = user32.GetAsyncKeyState(VK_CONTROL) & 0x8000
+                alt = user32.GetAsyncKeyState(VK_MENU) & 0x8000
+                if kb.vkCode == VK_M and ctrl and alt:
+                    app.after(0, app.on_hotkey)
+        except Exception:
+            pass
         return user32.CallNextHookEx(state["hook"], code, wParam, lParam)
 
     state["proc"] = ctypes.WINFUNCTYPE(
         ctypes.c_long, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
     )(callback)
-    state["hook"] = user32.SetWindowsHookExW(WH_KEYBOARD_LL, state["proc"], None, 0)
+    try:
+        state["hook"] = user32.SetWindowsHookExW(WH_KEYBOARD_LL, state["proc"], None, 0)
+    except Exception:
+        return None
     if not state["hook"]:
         return None
     return state
+
+
+def _error_log_path() -> Path:
+    if getattr(sys, "frozen", False):
+        try:
+            path = Path(sys.executable).with_name("MistralDePoche-POC.error.log")
+            with open(path, "a", encoding="utf-8"):
+                pass
+            return path
+        except OSError:
+            pass
+    import tempfile
+
+    return Path(tempfile.gettempdir()) / "MistralDePoche-POC.error.log"
+
+
+def _install_error_logging() -> None:
+    """En exe fenêtré, les tracebacks sont perdus : on les écrit dans un fichier
+    log et on affiche une boîte de dialogue pour pouvoir diagnostiquer un crash."""
+    if not getattr(sys, "frozen", False):
+        return
+    log_path = _error_log_path()
+
+    def hook(exc_type, exc, tb):
+        import traceback
+
+        try:
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write("".join(traceback.format_exception(exc_type, exc, tb)))
+                f.write("\n")
+        except OSError:
+            pass
+        try:
+            messagebox.showerror(
+                "MistralDePoche-POC",
+                f"Erreur : {exc}\n\nTraceback enregistrée dans :\n{log_path}",
+            )
+        except Exception:
+            pass
+
+    sys.excepthook = hook
+
+    def thread_hook(args):
+        hook(args.exc_type, args.exc_value, args.exc_traceback)
+
+    threading.excepthook = thread_hook
 
 
 def expected_menu_command() -> str:
@@ -178,7 +230,7 @@ def install_context_menu() -> int:
 class ChatPoc(tk.Tk):
     """Fenêtre de chat minimale : contexte, discussion, copier la réponse."""
 
-    def __init__(self, selected_text: str = ""):
+    def __init__(self, selected_text: str = "", use_hotkey: bool = True):
         super().__init__()
         self.withdraw()
         self.selected_text = selected_text
@@ -188,7 +240,12 @@ class ChatPoc(tk.Tk):
         self._build_ui()
         self._center_and_show()
         threading.Thread(target=self._status_check, daemon=True).start()
-        self._hotkey = start_global_hotkey(self)
+        self._hotkey = None
+        if use_hotkey:
+            try:
+                self._hotkey = start_global_hotkey(self)
+            except Exception:
+                self._hotkey = None
 
     def _build_ui(self):
         self.title("MistralDePoche — POC")
@@ -266,6 +323,12 @@ class ChatPoc(tk.Tk):
         self.deiconify()
 
     def _status_check(self):
+        try:
+            self._status_check_inner()
+        except Exception as exc:
+            self.after(0, lambda: self._append(f"(diagnostic de démarrage en échec : {exc})\n", "meta"))
+
+    def _status_check_inner(self):
         lines = []
         reachable = True
         if self.backend == "mistral":
@@ -392,6 +455,7 @@ class ChatPoc(tk.Tk):
 
 
 def main() -> int:
+    _install_error_logging()
     parser = argparse.ArgumentParser(
         description="MistralDePoche (POC) : discute avec Mistral du texte sélectionné."
     )
@@ -406,6 +470,10 @@ def main() -> int:
     parser.add_argument(
         "--install-menu", action="store_true",
         help="Installe l'entrée de menu contextuel Windows (HKCU) pointant vers cet exécutable, puis quitte.",
+    )
+    parser.add_argument(
+        "--no-hotkey", action="store_true",
+        help="Désactive le raccourci global Ctrl+Alt+M.",
     )
     args = parser.parse_args()
 
@@ -427,7 +495,7 @@ def main() -> int:
     else:
         selected = get_selected_text() or clipboard_text()
 
-    app = ChatPoc(selected_text=selected)
+    app = ChatPoc(selected_text=selected, use_hotkey=not args.no_hotkey)
     app.mainloop()
     return 0
 
