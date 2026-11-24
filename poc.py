@@ -15,6 +15,7 @@ Usage : MistralDePoche-POC.exe [--text "..."] [--no-capture] [--install-menu]
 """
 
 import argparse
+import os
 import sys
 import threading
 import tkinter as tk
@@ -77,6 +78,66 @@ def backend_hint(backend: str, config: dict, reachable: bool = True) -> str:
     return ""
 
 
+def apply_api_key(config: dict, key: str) -> str:
+    """Enregistre la clé dans l'environnement du processus (jamais dans un fichier).
+
+    Retourne le backend effectif après application.
+    """
+    env_name = config.get("mistral_api_key_env", "MISTRAL_API_KEY")
+    if key:
+        os.environ[env_name] = key
+    return resolve_backend(config)
+
+
+VK_CONTROL = 0x11
+VK_MENU = 0x12
+VK_M = 0x4D
+WM_KEYDOWN = 0x0100
+WH_KEYBOARD_LL = 13
+
+
+def start_global_hotkey(app):
+    """Raccourci global Ctrl+Alt+M (Windows, hook clavier bas niveau via ctypes).
+
+    Retourne un objet à garder en vie (handle + callback), ou None hors
+    Windows. Le callback tourne dans la boucle de messages Tk : on appelle
+    app.on_hotkey via app.after().
+    """
+    if not IS_WINDOWS:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class KBDLLHOOKSTRUCT(ctypes.Structure):
+        _fields_ = [
+            ("vkCode", wintypes.DWORD),
+            ("scanCode", wintypes.DWORD),
+            ("flags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", wintypes.ULONG_PTR),
+        ]
+
+    user32 = ctypes.windll.user32
+    state = {"hook": None, "proc": None}
+
+    def callback(code, wParam, lParam):
+        if code == 0 and wParam == WM_KEYDOWN:
+            kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+            ctrl = user32.GetAsyncKeyState(VK_CONTROL) & 0x8000
+            alt = user32.GetAsyncKeyState(VK_MENU) & 0x8000
+            if kb.vkCode == VK_M and ctrl and alt:
+                app.after(0, app.on_hotkey)
+        return user32.CallNextHookEx(state["hook"], code, wParam, lParam)
+
+    state["proc"] = ctypes.WINFUNCTYPE(
+        ctypes.c_long, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
+    )(callback)
+    state["hook"] = user32.SetWindowsHookExW(WH_KEYBOARD_LL, state["proc"], None, 0)
+    if not state["hook"]:
+        return None
+    return state
+
+
 def expected_menu_command() -> str:
     """Commande attendue dans le registre pour le menu contextuel."""
     if getattr(sys, "frozen", False):
@@ -127,6 +188,7 @@ class ChatPoc(tk.Tk):
         self._build_ui()
         self._center_and_show()
         threading.Thread(target=self._status_check, daemon=True).start()
+        self._hotkey = start_global_hotkey(self)
 
     def _build_ui(self):
         self.title("MistralDePoche — POC")
@@ -135,24 +197,35 @@ class ChatPoc(tk.Tk):
 
         top = tk.Frame(self, bg=BG)
         top.pack(fill="x", padx=12, pady=(10, 6))
-        backend_label = {
-            "mistral": "☁️ API Mistral",
-            "ollama": "🖥️ Ollama (local)",
-        }.get(self.backend, self.backend)
-        tk.Label(top, text=backend_label, bg=BG, fg="#666").pack(side="right")
+        self.backend_label = tk.Label(top, bg=BG, fg="#666")
+        self.backend_label.pack(side="right")
+        self._set_backend_label()
         if IS_WINDOWS:
             tk.Button(
                 top, text="Installer dans le menu contextuel",
                 command=self._install_menu, relief="groove", cursor="hand2",
             ).pack(side="left")
 
+        if not mistral_api_key(self.config):
+            self.key_frame = tk.Frame(self, bg=BG)
+            self.key_frame.pack(fill="x", padx=12, pady=(0, 4))
+            tk.Label(
+                self.key_frame, bg=BG, fg="#666",
+                text="Clé API Mistral (session uniquement, non enregistrée) :",
+            ).pack(side="left")
+            self.key_entry = tk.Entry(self.key_frame, show="*", width=32)
+            self.key_entry.pack(side="left", padx=(6, 6))
+            tk.Button(
+                self.key_frame, text="Appliquer", command=self._apply_key,
+                relief="groove", cursor="hand2",
+            ).pack(side="left")
+
+        self.ctx_frame = tk.LabelFrame(self, text="Texte sélectionné", bg=BG, fg="#555")
+        self.ctx_text = scrolledtext.ScrolledText(self.ctx_frame, height=5, wrap="word", relief="flat")
+        self.ctx_text.pack(fill="x", padx=6, pady=4)
         if self.selected_text:
-            ctx_frame = tk.LabelFrame(self, text="Texte sélectionné", bg=BG, fg="#555")
-            ctx_frame.pack(fill="x", padx=12, pady=4)
-            ctx_text = scrolledtext.ScrolledText(ctx_frame, height=5, wrap="word", relief="flat")
-            ctx_text.insert("1.0", self.selected_text)
-            ctx_text.configure(state="disabled", bg=BG_DARK)
-            ctx_text.pack(fill="x", padx=6, pady=4)
+            self.ctx_frame.pack(fill="x", padx=12, pady=4)
+            self._set_context(self.selected_text)
 
         chat_frame = tk.Frame(self, bg=BG)
         chat_frame.pack(fill="both", expand=True, padx=12, pady=4)
@@ -215,6 +288,44 @@ class ChatPoc(tk.Tk):
             lines.append("Menu contextuel : non installé (ou mauvais chemin) — lancer avec --install-menu.")
         for line in lines:
             self.after(0, lambda text=line: self._append(text + "\n", "meta"))
+
+    def _set_backend_label(self):
+        text = {
+            "mistral": "☁️ API Mistral",
+            "ollama": "🖥️ Ollama (local)",
+        }.get(self.backend, self.backend)
+        self.backend_label.config(text=text)
+
+    def _set_context(self, text: str):
+        self.ctx_text.configure(state="normal")
+        self.ctx_text.delete("1.0", "end")
+        self.ctx_text.insert("1.0", text)
+        self.ctx_text.configure(state="disabled", bg=BG_DARK)
+
+    def _apply_key(self):
+        key = self.key_entry.get().strip()
+        if not key:
+            return
+        self.backend = apply_api_key(self.config, key)
+        self._set_backend_label()
+        self.key_frame.pack_forget()
+        self._append(f"Clé appliquée pour cette session → backend : {self.backend}\n", "meta")
+
+    def on_hotkey(self):
+        text = get_selected_text() or clipboard_text()
+        if not text:
+            self._append("(Ctrl+Alt+M : aucune sélection détectée)\n", "meta")
+            return
+        self.selected_text = text
+        self.ctx_frame.pack(fill="x", padx=12, pady=4)
+        self._set_context(text)
+        if not self.entry.get("1.0", "end").strip():
+            self.entry.insert("1.0", context_prompt("other"))
+        self._append(f"Sélection capturée ({len(text)} car.) via Ctrl+Alt+M\n", "meta")
+        self.deiconify()
+        self.lift()
+        self.attributes("-topmost", True)
+        self.focus_force()
 
     def _install_menu(self):
         rc = install_context_menu()

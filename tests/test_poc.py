@@ -60,3 +60,18 @@ def test_backend_hint_mistral_key(monkeypatch):
     assert "MISTRAL_API_KEY" in poc.backend_hint("mistral", {}, reachable=False)
     monkeypatch.setenv("MISTRAL_API_KEY", "k")
     assert poc.backend_hint("mistral", {}, reachable=False) == ""
+
+
+def test_apply_api_key(monkeypatch):
+    import os
+
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    cfg = {"backend": "auto", "mistral_api_key_env": "MISTRAL_API_KEY"}
+    assert poc.apply_api_key(cfg, "") == "ollama"
+    assert poc.apply_api_key(cfg, "sk-test") == "mistral"
+    assert os.environ["MISTRAL_API_KEY"] == "sk-test"
+
+
+def test_start_global_hotkey_off_windows(monkeypatch):
+    monkeypatch.setattr(poc, "IS_WINDOWS", False)
+    assert poc.start_global_hotkey(None) is None
