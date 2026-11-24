@@ -113,6 +113,21 @@ MistralDePoche/
 └── README.md
 ```
 
+## 📦 POC exécutable (exe Windows)
+
+Un POC autonome avec uniquement les micro-fonctions de base — capture de la sélection, fenêtre de chat toujours au-dessus, streaming API Mistral / Ollama local, bouton « Copier la réponse » — est buildable en un seul `.exe` (`poc.py` + `poc.spec`) :
+
+- **Via GitHub Actions** : onglet *Actions* → workflow **Build POC exe** → *Run workflow* (branche de ton choix), puis télécharger l'artefact `MistralDePoche-POC` qui contient `MistralDePoche-POC.exe`.
+- **En local sur Windows** :
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+pyinstaller poc.spec --distpath dist --workpath build --clean
+# -> dist\MistralDePoche-POC.exe
+```
+
+Lancement : `MistralDePoche-POC.exe` (capture la sélection courante), ou `MistralDePoche-POC.exe --text "..."` / `--no-capture`.
+
 ## 🧪 Tests
 
 ```bash
