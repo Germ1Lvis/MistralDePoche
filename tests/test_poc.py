@@ -10,6 +10,7 @@ try:
 except ImportError:
     pytest.skip("tkinter indisponible (partie GUI non testable ici)", allow_module_level=True)
 
+import poc
 from poc import MODEL_CLOUD, SYSTEM_PROMPT, build_messages, poc_model
 
 
@@ -36,3 +37,13 @@ def test_poc_model_cloud_and_local():
     config = {"ollama_model_default": "mistral:7b"}
     assert poc_model(config, "mistral") == MODEL_CLOUD
     assert poc_model(config, "ollama") == "mistral:7b"
+
+
+def test_install_menu_refused_off_windows(monkeypatch):
+    monkeypatch.setattr(poc, "IS_WINDOWS", False)
+    assert poc.install_context_menu() == 1
+
+
+def test_expected_menu_command_not_frozen():
+    command = poc.expected_menu_command()
+    assert command.startswith('"') and "poc.py" in command

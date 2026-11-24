@@ -126,7 +126,9 @@ pyinstaller poc.spec --distpath dist --workpath build --clean
 # -> dist\MistralDePoche-POC.exe
 ```
 
-Lancement : `MistralDePoche-POC.exe` (capture la sélection courante), ou `MistralDePoche-POC.exe --text "..."` / `--no-capture`.
+Lancement : `MistralDePoche-POC.exe` (capture la sélection courante, ou à défaut le contenu actuel du presse-papier), ou `MistralDePoche-POC.exe --text "..."` / `--no-capture`.
+
+Au démarrage, une ligne d'état indique le backend effectif (API Mistral avec/sans clé, ou Ollama local détecté/indisponible) et si l'entrée de menu contextuel est installée ; les erreurs réseau sont affichées dans la discussion. Pour installer l'entrée « Discuter avec Mistral » du clic droit pointant vers l'exe : `MistralDePoche-POC.exe --install-menu` (HKCU, sans droits admin).
 
 ## 🧪 Tests
 

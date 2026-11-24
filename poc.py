@@ -1,25 +1,32 @@
 """POC exécutable MistralDePoche : micro-fonctions de base uniquement.
 
-- capture de la sélection (Ctrl+C simulé sur Windows, presse-papier restauré)
-- fenêtre de chat Tkinter toujours au-dessus
-- streaming vers l'API Mistral (MISTRAL_API_KEY) ou Ollama local en repli
+- capture de la sélection (Ctrl+C simulé sur Windows, presse-papier restauré),
+  avec repli sur le contenu actuel du presse-papier
+- fenêtre de chat Tkinter toujours au-dessus, avec ligne d'état au démarrage
+  (backend effectif, clé API / Ollama détecté, entrée de menu contextuel)
+- streaming vers l'API Mistral (MISTRAL_API_KEY) ou Ollama local en repli ;
+  toute erreur (réseau comprise) est affichée dans la discussion
 - bouton « Copier la réponse »
 
 Hors périmètre POC (à ajuster plus tard) : choix d'agent, prompts contextuels
-par application, entrée de menu contextuel Windows, injection dans la sélection.
+par application, injection dans la sélection.
 
-Usage : MistralDePoche-POC.exe [--text "..."] [--no-capture]
+Usage : MistralDePoche-POC.exe [--text "..."] [--no-capture] [--install-menu]
 """
 
 import argparse
 import sys
 import threading
 import tkinter as tk
+from pathlib import Path
 from tkinter import scrolledtext
 
-from mistraldepoche.backends import BackendError, chat
-from mistraldepoche.capture import context_prompt, get_selected_text
-from mistraldepoche.config import load_config, resolve_backend
+import requests
+
+from context_menu import COMMAND_KEY, MENU_KEY, MENU_LABEL
+from mistraldepoche.backends import chat
+from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
+from mistraldepoche.config import load_config, mistral_api_key, resolve_backend
 
 SYSTEM_PROMPT = (
     "Tu es Mistral, un assistant utile, direct et bienveillant. "
@@ -56,6 +63,43 @@ def build_messages(selected_text: str, history: list, user_text: str) -> list:
     return messages
 
 
+def expected_menu_command() -> str:
+    """Commande attendue dans le registre pour le menu contextuel."""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    return f'"{sys.executable}" "{Path(__file__).resolve()}"'
+
+
+def installed_menu_command() -> str:
+    """Commande enregistrée dans HKCU pour le menu contextuel ('' si absent)."""
+    if not IS_WINDOWS:
+        return ""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, COMMAND_KEY) as key:
+            return winreg.QueryValueEx(key, "")[0]
+    except OSError:
+        return ""
+
+
+def install_context_menu() -> int:
+    """Installe l'entrée « Discuter avec Mistral » (HKCU, sans admin) vers cet exécutable."""
+    if not IS_WINDOWS:
+        print("Installation du menu contextuel : réservé à Windows.")
+        return 1
+    import winreg
+
+    command = expected_menu_command()
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, MENU_KEY) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, MENU_LABEL)
+        winreg.SetValueEx(key, "Icon", 0, winreg.REG_SZ, r"shell32.dll,-15")
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, COMMAND_KEY) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, command)
+    print(f"Entrée « {MENU_LABEL} » installée : {command}")
+    return 0
+
+
 class ChatPoc(tk.Tk):
     """Fenêtre de chat minimale : contexte, discussion, copier la réponse."""
 
@@ -68,6 +112,7 @@ class ChatPoc(tk.Tk):
         self.history: list = []
         self._build_ui()
         self._center_and_show()
+        threading.Thread(target=self._status_check, daemon=True).start()
 
     def _build_ui(self):
         self.title("MistralDePoche — POC")
@@ -99,6 +144,7 @@ class ChatPoc(tk.Tk):
         self.conversation.tag_configure("user", foreground="#7b2d8b", justify="right")
         self.conversation.tag_configure("assistant", foreground="#222")
         self.conversation.tag_configure("error", foreground="#c0392b")
+        self.conversation.tag_configure("meta", foreground="#999")
 
         bottom = tk.Frame(self, bg=BG)
         bottom.pack(fill="x", padx=12, pady=(2, 10))
@@ -126,6 +172,26 @@ class ChatPoc(tk.Tk):
         sh = self.winfo_screenheight()
         self.geometry(f"{width}x{height}+{(sw - width) // 2}+{(sh - height) // 3}")
         self.deiconify()
+
+    def _status_check(self):
+        lines = []
+        if self.backend == "mistral":
+            key = mistral_api_key(self.config)
+            state = "clé trouvée" if key else "clé ABSENTE (variable MISTRAL_API_KEY)"
+            lines.append(f"Backend : API Mistral — {state}.")
+        else:
+            base = self.config.get("ollama_base_url", "http://localhost:11434").rstrip("/")
+            try:
+                reachable = requests.get(f"{base}/api/tags", timeout=2).status_code == 200
+            except requests.RequestException:
+                reachable = False
+            lines.append(
+                f"Backend : Ollama local — {'détecté' if reachable else 'NON détecté'} ({base})."
+            )
+        if IS_WINDOWS and installed_menu_command() != expected_menu_command():
+            lines.append("Menu contextuel : non installé (ou mauvais chemin) — lancer avec --install-menu.")
+        for line in lines:
+            self.after(0, lambda text=line: self._append(text + "\n", "meta"))
 
     def _append(self, text: str, tag: str):
         self.conversation.configure(state="normal")
@@ -160,7 +226,7 @@ class ChatPoc(tk.Tk):
                     messages=messages,
                     on_chunk=on_chunk,
                 )
-            except BackendError as exc:
+            except Exception as exc:
                 self.after(0, lambda: self._append(f"\n⚠️ {exc}\n\n", "error"))
                 return
             self.history.append({"role": "assistant", "content": reply})
@@ -174,6 +240,7 @@ class ChatPoc(tk.Tk):
             "",
         )
         if not last_assistant:
+            self._append("(aucune réponse à copier pour l'instant)\n\n", "meta")
             return
         self.clipboard_clear()
         self.clipboard_append(last_assistant)
@@ -191,14 +258,20 @@ def main() -> int:
         "--no-capture", action="store_true",
         help="Ne pas capturer la sélection (fenêtre de chat simple).",
     )
+    parser.add_argument(
+        "--install-menu", action="store_true",
+        help="Installe l'entrée de menu contextuel Windows (HKCU) pointant vers cet exécutable, puis quitte.",
+    )
     args = parser.parse_args()
 
+    if args.install_menu:
+        return install_context_menu()
     if args.text is not None:
         selected = args.text
     elif args.no_capture:
         selected = ""
     else:
-        selected = get_selected_text()
+        selected = get_selected_text() or clipboard_text()
 
     app = ChatPoc(selected_text=selected)
     app.mainloop()

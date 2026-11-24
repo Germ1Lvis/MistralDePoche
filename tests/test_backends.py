@@ -86,3 +86,15 @@ def test_http_error_raises_backend_error(monkeypatch):
 def test_chat_dispatch_unknown_backend():
     with pytest.raises(backends.BackendError):
         backends.chat("nonsense", config.DEFAULT_CONFIG, "m", [])
+
+
+def test_connection_error_raises_backend_error(monkeypatch):
+    import requests
+
+    def fake_post(*args, **kwargs):
+        raise requests.ConnectionError("connection refused")
+
+    monkeypatch.setattr(backends.requests, "post", fake_post)
+    with pytest.raises(backends.BackendError) as excinfo:
+        backends.chat_ollama(config.DEFAULT_CONFIG, "m", [], timeout=1)
+    assert "Connexion impossible" in str(excinfo.value)
