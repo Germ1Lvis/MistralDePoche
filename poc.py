@@ -19,7 +19,7 @@ import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import scrolledtext
+from tkinter import messagebox, scrolledtext
 
 import requests
 
@@ -140,6 +140,11 @@ class ChatPoc(tk.Tk):
             "ollama": "🖥️ Ollama (local)",
         }.get(self.backend, self.backend)
         tk.Label(top, text=backend_label, bg=BG, fg="#666").pack(side="right")
+        if IS_WINDOWS:
+            tk.Button(
+                top, text="Installer dans le menu contextuel",
+                command=self._install_menu, relief="groove", cursor="hand2",
+            ).pack(side="left")
 
         if self.selected_text:
             ctx_frame = tk.LabelFrame(self, text="Texte sélectionné", bg=BG, fg="#555")
@@ -210,6 +215,17 @@ class ChatPoc(tk.Tk):
             lines.append("Menu contextuel : non installé (ou mauvais chemin) — lancer avec --install-menu.")
         for line in lines:
             self.after(0, lambda text=line: self._append(text + "\n", "meta"))
+
+    def _install_menu(self):
+        rc = install_context_menu()
+        if rc == 0:
+            messagebox.showinfo(
+                "MistralDePoche",
+                f"Entrée « {MENU_LABEL} » installée : clic droit sur une sélection → « {MENU_LABEL} ».",
+            )
+            self._append("Menu contextuel installé ✔\n", "meta")
+        else:
+            messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
 
     def _append(self, text: str, tag: str):
         self.conversation.configure(state="normal")
@@ -285,8 +301,6 @@ def main() -> int:
     if args.install_menu:
         rc = install_context_menu()
         if IS_WINDOWS:
-            from tkinter import messagebox
-
             if rc == 0:
                 messagebox.showinfo(
                     "MistralDePoche",
