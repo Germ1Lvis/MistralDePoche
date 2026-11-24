@@ -77,13 +77,26 @@ def test_start_global_hotkey_off_windows(monkeypatch):
     assert poc.start_global_hotkey(None) is None
 
 
-def test_error_logging_noop_when_not_frozen():
+def test_error_logging_installs_hooks():
     import sys
+    import threading
 
-    before = sys.excepthook
-    poc._install_error_logging()
-    assert sys.excepthook is before
+    old_exc, old_thread = sys.excepthook, threading.excepthook
+    try:
+        poc._install_error_logging()
+        assert sys.excepthook is poc.log_exception
+        assert callable(threading.excepthook)
+    finally:
+        sys.excepthook = old_exc
+        threading.excepthook = old_thread
 
 
 def test_error_log_path_name():
     assert poc._error_log_path().name == "MistralDePoche-POC.error.log"
+
+
+def test_log_exception_writes_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(poc, "_error_log_path", lambda: tmp_path / "err.log")
+    poc.log_exception(ValueError, ValueError("boom"), None)
+    content = (tmp_path / "err.log").read_text(encoding="utf-8")
+    assert "ValueError: boom" in content

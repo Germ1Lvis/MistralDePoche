@@ -136,7 +136,8 @@ def start_global_hotkey(app):
         ctypes.c_long, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
     )(callback)
     try:
-        state["hook"] = user32.SetWindowsHookExW(WH_KEYBOARD_LL, state["proc"], None, 0)
+        hmod = ctypes.windll.kernel32.GetModuleHandleW(None)
+        state["hook"] = user32.SetWindowsHookExW(WH_KEYBOARD_LL, state["proc"], hmod, 0)
     except Exception:
         return None
     if not state["hook"]:
@@ -158,34 +159,37 @@ def _error_log_path() -> Path:
     return Path(tempfile.gettempdir()) / "MistralDePoche-POC.error.log"
 
 
+def log_exception(exc_type, exc, tb) -> None:
+    """Écrit la traceback dans le fichier log et tente une boîte de dialogue.
+
+    Appelé par sys.excepthook, threading.excepthook ET report_callback_exception
+    (les exceptions des callbacks Tk ne passent pas par sys.excepthook).
+    """
+    import traceback
+
+    path = None
+    try:
+        path = _error_log_path()
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("".join(traceback.format_exception(exc_type, exc, tb)))
+            f.write("\n")
+    except OSError:
+        pass
+    try:
+        messagebox.showerror(
+            "MistralDePoche-POC",
+            f"Erreur : {exc}\n\nTraceback enregistrée dans :\n{path or '(indisponible)'}",
+        )
+    except Exception:
+        pass
+
+
 def _install_error_logging() -> None:
-    """En exe fenêtré, les tracebacks sont perdus : on les écrit dans un fichier
-    log et on affiche une boîte de dialogue pour pouvoir diagnostiquer un crash."""
-    if not getattr(sys, "frozen", False):
-        return
-    log_path = _error_log_path()
-
-    def hook(exc_type, exc, tb):
-        import traceback
-
-        try:
-            with open(log_path, "a", encoding="utf-8") as f:
-                f.write("".join(traceback.format_exception(exc_type, exc, tb)))
-                f.write("\n")
-        except OSError:
-            pass
-        try:
-            messagebox.showerror(
-                "MistralDePoche-POC",
-                f"Erreur : {exc}\n\nTraceback enregistrée dans :\n{log_path}",
-            )
-        except Exception:
-            pass
-
-    sys.excepthook = hook
+    """En exe fenêtré les tracebacks sont perdues : log fichier + boîte de dialogue."""
+    sys.excepthook = log_exception
 
     def thread_hook(args):
-        hook(args.exc_type, args.exc_value, args.exc_traceback)
+        log_exception(args.exc_type, args.exc_value, args.exc_traceback)
 
     threading.excepthook = thread_hook
 
@@ -242,10 +246,16 @@ class ChatPoc(tk.Tk):
         threading.Thread(target=self._status_check, daemon=True).start()
         self._hotkey = None
         if use_hotkey:
-            try:
-                self._hotkey = start_global_hotkey(self)
-            except Exception:
-                self._hotkey = None
+            self.after(500, self._start_hotkey)
+
+    def _start_hotkey(self):
+        try:
+            self._hotkey = start_global_hotkey(self)
+        except Exception:
+            self._hotkey = None
+
+    def report_callback_exception(self, exc, val, tb):
+        log_exception(exc, val, tb)
 
     def _build_ui(self):
         self.title("MistralDePoche — POC")

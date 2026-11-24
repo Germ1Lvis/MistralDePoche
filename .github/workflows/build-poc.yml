@@ -25,12 +25,17 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
 
-      - name: Build MistralDePoche-POC.exe
+      - name: Build MistralDePoche-POC.exe (fenêtré)
         run: pyinstaller poc.spec --distpath dist --workpath build --clean
 
-      - name: Upload exe artifact
+      - name: Build MistralDePoche-POC-console.exe (console, pour lire la traceback dans un terminal)
+        run: pyinstaller --onefile --console --name MistralDePoche-POC-console --distpath dist --workpath build-console --clean poc.py
+
+      - name: Upload exe artifacts
         uses: actions/upload-artifact@v4
         with:
           name: MistralDePoche-POC
-          path: dist/MistralDePoche-POC.exe
+          path: |
+            dist/MistralDePoche-POC.exe
+            dist/MistralDePoche-POC-console.exe
           retention-days: 30
