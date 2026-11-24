@@ -63,6 +63,20 @@ def build_messages(selected_text: str, history: list, user_text: str) -> list:
     return messages
 
 
+def backend_hint(backend: str, config: dict, reachable: bool = True) -> str:
+    """Aide affichée quand aucune source Mistral n'est utilisable."""
+    if backend == "mistral":
+        if not mistral_api_key(config):
+            return "Aucune clé API : définissez la variable d'environnement MISTRAL_API_KEY."
+        return ""
+    if not reachable:
+        return (
+            "Ollama indisponible : lancez Ollama (ollama pull mistral:7b) "
+            "ou définissez MISTRAL_API_KEY."
+        )
+    return ""
+
+
 def expected_menu_command() -> str:
     """Commande attendue dans le registre pour le menu contextuel."""
     if getattr(sys, "frozen", False):
@@ -175,6 +189,7 @@ class ChatPoc(tk.Tk):
 
     def _status_check(self):
         lines = []
+        reachable = True
         if self.backend == "mistral":
             key = mistral_api_key(self.config)
             state = "clé trouvée" if key else "clé ABSENTE (variable MISTRAL_API_KEY)"
@@ -188,6 +203,9 @@ class ChatPoc(tk.Tk):
             lines.append(
                 f"Backend : Ollama local — {'détecté' if reachable else 'NON détecté'} ({base})."
             )
+        hint = backend_hint(self.backend, self.config, reachable)
+        if hint:
+            lines.append(hint)
         if IS_WINDOWS and installed_menu_command() != expected_menu_command():
             lines.append("Menu contextuel : non installé (ou mauvais chemin) — lancer avec --install-menu.")
         for line in lines:
@@ -265,7 +283,18 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.install_menu:
-        return install_context_menu()
+        rc = install_context_menu()
+        if IS_WINDOWS:
+            from tkinter import messagebox
+
+            if rc == 0:
+                messagebox.showinfo(
+                    "MistralDePoche",
+                    f"Entrée « {MENU_LABEL} » installée dans le menu contextuel (clic droit).",
+                )
+            else:
+                messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
+        return rc
     if args.text is not None:
         selected = args.text
     elif args.no_capture:

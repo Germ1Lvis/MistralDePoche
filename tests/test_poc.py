@@ -47,3 +47,16 @@ def test_install_menu_refused_off_windows(monkeypatch):
 def test_expected_menu_command_not_frozen():
     command = poc.expected_menu_command()
     assert command.startswith('"') and "poc.py" in command
+
+
+def test_backend_hint_ollama_unreachable(monkeypatch):
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    assert "MISTRAL_API_KEY" in poc.backend_hint("ollama", {}, reachable=False)
+    assert poc.backend_hint("ollama", {}, reachable=True) == ""
+
+
+def test_backend_hint_mistral_key(monkeypatch):
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    assert "MISTRAL_API_KEY" in poc.backend_hint("mistral", {}, reachable=False)
+    monkeypatch.setenv("MISTRAL_API_KEY", "k")
+    assert poc.backend_hint("mistral", {}, reachable=False) == ""
