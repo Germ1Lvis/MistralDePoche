@@ -10,6 +10,7 @@ permissions:
 jobs:
   build-poc:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 

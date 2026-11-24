@@ -175,13 +175,14 @@ def log_exception(exc_type, exc, tb) -> None:
             f.write("\n")
     except OSError:
         pass
-    try:
-        messagebox.showerror(
-            "MistralDePoche-POC",
-            f"Erreur : {exc}\n\nTraceback enregistrée dans :\n{path or '(indisponible)'}",
-        )
-    except Exception:
-        pass
+    if getattr(sys, "frozen", False):
+        try:
+            messagebox.showerror(
+                "MistralDePoche-POC",
+                f"Erreur : {exc}\n\nTraceback enregistrée dans :\n{path or '(indisponible)'}",
+            )
+        except Exception:
+            pass
 
 
 def _install_error_logging() -> None:
