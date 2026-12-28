@@ -1,0 +1,81 @@
+# Exigences MistralDePoche (demandes de Germain, 28/12/2026)
+
+Document vivant : chaque exigence a un identifiant (E01...), une priorité
+vue par Germain, une difficulté d'implémentation, et une version cible.
+La roadmap (docs/ROADMAP.md) organise ces exigences en jalons.
+
+| ID | Besoin | Priorité | Difficulté | Version cible |
+|----|--------|----------|------------|---------------|
+| E01 | Lire des PDF (joindre, clic droit, bibliothèque) | Haute | Moyenne (pypdf au build) | V1.1 |
+| E02 | Analyse simple d'images (jpg, png, presse-papiers) | Haute | Moyenne (vision locale légère ou cloud validé) | V1.1 |
+| E03 | Menu contextuel qui marche vraiment | Haute | À diagnostiquer (retour terrain) | V1.1 |
+| E04 | Savoir à tout instant si je parle au LOCAL ou au CLOUD, et maîtriser la bascule ; les deux backends indépendants | Haute | Moyenne | V1.2 |
+| E05 | Refonte graphique : contexte rapproché de la conversation, volets cachables (clé), petits arrangements d'ergonomie | Moyenne | Moyenne (itérative) | V1.3 |
+| E06 | La clé saisie en session survit à la session suivante | Moyenne | Moyenne (stockage chiffré) | V1.3 |
+| E07 | Accès à des dossiers : fichiers donnés en contexte d'une conversation, ou bibliothèque permanente disponible à chaque démarrage | Haute | Forte (cap : sélection des passages pertinents) | V1.4 puis V2.x |
+| E08 | Maîtriser ce qui part en ligne : n'envoyer que la requête, jamais tout le contexte local ; les données pro restent locales | Haute (données pro) | Forte | V1.5 |
+| E09 | Passe d'anonymisation locale bidirectionnelle : pseudonymisation avant envoi cloud, retraduction au retour | Moyenne-haute | Très forte (gros cap) | V3.0 |
+| E10 | Dictée vocale des consignes | Très basse | Forte | V3.0 ou plus tard |
+
+## Précisions par exigence
+
+### E03 : menu contextuel
+Retour terrain du 28/12 : « pour l'instant il ne marche pas ». À diagnostiquer
+avec Germain sur l'exe V1.00 : ligne d'état au démarrage, entrée visible au
+clic droit sur un fichier .txt dans l'Explorateur (après redémarrage de
+l'Explorateur), comportement de la commande enregistrée. La capture du texte
+sélectionné dans les applications passe par Ctrl+Alt+M (limite Windows).
+
+### E04 : LOCAL/CLOUD
+C'est l'exigence de cadrage de décembre rendue visible : local par défaut,
+badge sous chaque message, bascule cloud uniquement sur proposition avec
+validation, les deux chemins testés indépendamment. Inclut le retest de
+l'accès en ligne (non encore testé sur l'exe récent).
+
+### E05 : ergonomie
+Idées notées : le cadre de contexte affiché tout en haut, loin de la
+conversation, doit se rapprocher de la saisie (comme le « + » de Mistral
+chat) ; le champ clé API doit devenir un volet cachable ; passes
+d'arrangement à définir ensemble sur captures.
+
+### E06 : persistance de la clé
+La clé saisie doit se retrouver au lancement suivant. Conformément au cadrage
+(clé jamais en clair sur disque), stockage chiffré via la protection Windows
+de l'utilisateur (DPAPI), jamais un fichier texte brut. Le setx existant
+reste une option explicite.
+
+### E07 : dossiers et bibliothèque
+Deux usages : (1) donner un dossier en contexte d'une conversation, (2) une
+« bibliothèque » déclarée une fois, disponible à chaque démarrage, souvent
+des PDF, traitée localement. Cap technique assumé : un modèle local léger ne
+peut pas ingérer une bibliothèque entière. Jalons : d'abord liste des fichiers
++ lecture à la demande + recherche par nom et mot-clé (V1.4), puis sélection
+de passages pertinents / RAG local si le besoin se confirme (V2.x).
+
+### E08 : maîtrise des exports cloud
+Quand une conversation à contexte local doit interroger le cloud : ne pas
+exporter tout le contexte ; n'envoyer que la requête nécessaire ; rendre le
+périmètre d'envoi visible et paramétrable par conversation. Prérequis
+technique : séparer clairement contexte local (bibliothèque, fichiers) et
+conversation.
+
+### E09 : anonymisation bidirectionnelle
+Un « traducteur » local qui remplace les noms et données sensibles par des
+pseudonymes cohérents avant tout envoi cloud, puis retraduit la réponse dans
+le contexte réel. Gros cap : fiabilité de la pseudonymisation (risque de
+re-identification, mapping à maintenir sur des échanges longs), à cadrer en
+arrivant à V3 avec tests dédiés et validation explicite avant chaque envoi.
+
+### E10 : dictée vocale
+Transcription vocale locale des consignes. Pas une priorité ; à replacer quand
+le reste tient.
+
+## Pool d'exigences déjà connues (à replacer dans les jalons)
+
+- Relance automatique en cas d'erreur (bouton Réessayer)
+- Choix de l'agent dans l'exe
+- Plusieurs conversations conservées (onglets, persistance)
+- Injection dans la sélection (bouton Appliquer)
+- Presse-papiers image (couvert avec E02)
+- Icône tray, lancement au démarrage, prompts par application,
+  injection Word, extension navigateur
