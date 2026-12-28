@@ -234,3 +234,63 @@ def test_thinking_indicator_shown_then_cleared():
     conv.ops.clear()
     poc.ChatPoc._clear_thinking(FakeApp())
     assert any(op[0] == "delete" for op in conv.ops), "l'indicateur doit etre efface au premier mot"
+
+
+def test_expected_menu_command_frozen():
+    old_frozen = getattr(poc.sys, "frozen", False)
+    old_executable = poc.sys.executable
+    try:
+        poc.sys.frozen = True
+        poc.sys.executable = "C:/outils/MistralDePoche-POC.exe"
+        command = poc.expected_menu_command()
+    finally:
+        poc.sys.frozen = old_frozen
+        poc.sys.executable = old_executable
+    assert command.startswith('"C:/outils/MistralDePoche-POC.exe"')
+    assert '"%1"' in command, "l'exe doit recevoir le fichier clique-droit via %1"
+
+
+def test_read_file_text_txt(tmp_path):
+    target = tmp_path / "notes.txt"
+    target.write_text("Bonjour le fichier", encoding="utf-8")
+    text, err = poc.read_file_text(str(target))
+    assert err == "" and text == "Bonjour le fichier"
+
+
+def test_read_file_text_docx(tmp_path):
+    import zipfile
+
+    target = tmp_path / "doc.docx"
+    xml = (
+        "<w:document><w:body>"
+        "<w:p>Premier &amp; paragraphe</w:p>"
+        "<w:p>Second</w:p>"
+        "</w:body></w:document>"
+    )
+    with zipfile.ZipFile(target, "w") as archive:
+        archive.writestr("word/document.xml", xml)
+    text, err = poc.read_file_text(str(target))
+    assert err == ""
+    assert "Premier & paragraphe" in text, "les entites XML doivent etre decodees"
+    assert "Second" in text, "les paragraphes doivent etre separes"
+
+
+def test_read_file_text_unsupported(tmp_path):
+    target = tmp_path / "image.png"
+    target.write_bytes(b"\x89PNG fake")
+    text, err = poc.read_file_text(str(target))
+    assert text == "" and "png" in err
+
+
+def test_read_file_text_missing():
+    text, err = poc.read_file_text("Z:/inconnu/absent.txt")
+    assert text == "" and "introuvable" in err
+
+
+def test_read_file_text_truncated(tmp_path):
+    target = tmp_path / "long.txt"
+    target.write_text("a" * 500, encoding="utf-8")
+    text, err = poc.read_file_text(str(target), max_chars=50)
+    assert err == ""
+    assert text.endswith("(fichier tronqué)")
+    assert len(text) < 100

@@ -9,11 +9,15 @@
 - bouton « Copier la réponse »
 - installation assistée d'Ollama proposée (chaque étape validée explicitement)
 - clé API : saisie en session, avec option d'enregistrement setx (Windows)
+- raccourci global Ctrl+Alt+M (état affiché au démarrage : actif ou erreur)
+- bouton « Joindre un fichier » : txt, md, docx (pdf à venir), texte injecté
+  dans la discussion ; clic droit sur un fichier dans l'Explorateur = pareil
 
 Hors périmètre POC (à ajuster plus tard) : choix d'agent, prompts contextuels
-par application, injection dans la sélection.
+par application, injection dans la sélection, lecture des pdf et images.
 
 Usage : MistralDePoche-POC.exe [--text "..."] [--no-capture] [--install-menu]
+        MistralDePoche-POC.exe chemin/vers/fichier.txt
 """
 
 import argparse
@@ -24,7 +28,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, scrolledtext
+from tkinter import filedialog, messagebox, scrolledtext
 
 import requests
 
@@ -142,12 +146,62 @@ WM_KEYDOWN = 0x0100
 WH_KEYBOARD_LL = 13
 
 
+def read_file_text(path: str, max_chars: int = 60000) -> tuple:
+    """Lit le texte d'un fichier joint (txt, md, docx...). Retourne (texte, erreur).
+
+    L'erreur vaut '' quand tout va bien. docx est lu sans dépendance via
+    zipfile (word/document.xml). Les fichiers plus longs que max_chars sont
+    tronqués : le modèle ne reçoit que le début.
+    """
+    p = Path(path)
+    if not p.is_file():
+        return "", f"fichier introuvable : {path}"
+    suffix = p.suffix.lower()
+    try:
+        if suffix == ".docx":
+            import re
+            import zipfile
+
+            with zipfile.ZipFile(p) as archive:
+                xml = archive.read("word/document.xml").decode("utf-8", errors="replace")
+            xml = re.sub(r"</w:p>", "\n", xml)
+            text = re.sub(r"<[^>]+>", "", xml)
+            text = (
+                text.replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", '"')
+                .replace("&apos;", "'")
+            )
+        elif suffix in {".txt", ".md", ".py", ".json", ".csv", ".log", ""}:
+            raw = p.read_bytes()
+            text = ""
+            for encoding in ("utf-8-sig", "utf-8", "latin-1"):
+                try:
+                    text = raw.decode(encoding)
+                    break
+                except UnicodeDecodeError:
+                    continue
+        else:
+            return "", f"type non lu pour l'instant : {suffix} (txt, md, docx ; pdf à venir)"
+    except Exception as exc:
+        return "", f"lecture impossible : {exc}"
+    text = text.strip()
+    if not text:
+        return "", "le fichier ne contient pas de texte lisible"
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n... (fichier tronqué)"
+    return text, ""
+
+
 def start_global_hotkey(app):
     """Raccourci global Ctrl+Alt+M (Windows, hook clavier bas niveau via ctypes).
 
-    Retourne un objet à garder en vie (handle + callback), ou None hors
-    Windows. Le callback tourne dans la boucle de messages Tk : on appelle
-    app.on_hotkey via app.after().
+    Le hook vit dans un thread dédié avec sa propre boucle de messages
+    Windows : c'est la condition pour que Windows livre les événements du
+    hook, indépendamment de la boucle Tk. Le callback appelle app.on_hotkey
+    via app.after(). Retourne l'état à garder en vie (avec la clé
+    "installed"), ou None hors Windows.
     """
     if not IS_WINDOWS:
         return None
@@ -164,7 +218,7 @@ def start_global_hotkey(app):
         ]
 
     user32 = ctypes.windll.user32
-    state = {"hook": None, "proc": None}
+    state = {"hook": None, "proc": None, "installed": False, "error": ""}
 
     def callback(code, wParam, lParam):
         try:
@@ -181,13 +235,26 @@ def start_global_hotkey(app):
     state["proc"] = ctypes.WINFUNCTYPE(
         ctypes.c_long, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
     )(callback)
-    try:
-        hmod = ctypes.windll.kernel32.GetModuleHandleW(None)
-        state["hook"] = user32.SetWindowsHookExW(WH_KEYBOARD_LL, state["proc"], hmod, 0)
-    except Exception:
-        return None
-    if not state["hook"]:
-        return None
+
+    def runner():
+        try:
+            hmod = ctypes.windll.kernel32.GetModuleHandleW(None)
+            state["hook"] = user32.SetWindowsHookExW(WH_KEYBOARD_LL, state["proc"], hmod, 0)
+        except Exception as exc:
+            state["error"] = str(exc)
+            return
+        if not state["hook"]:
+            state["error"] = "SetWindowsHookExW a échoué (hook refusé par Windows)"
+            return
+        state["installed"] = True
+        msg = wintypes.MSG()
+        # Boucle de messages : tant qu'elle vit, le hook reçoit les touches.
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+    thread = threading.Thread(target=runner, daemon=True, name="hotkey-hook")
+    thread.start()
     return state
 
 
@@ -242,10 +309,17 @@ def _install_error_logging() -> None:
 
 
 def expected_menu_command() -> str:
-    """Commande attendue dans le registre pour le menu contextuel."""
+    """Commande attendue dans le registre pour le menu contextuel.
+
+    En exe gelé : l'exe reçoit le chemin du fichier cliqué-droit via %1
+    (l'Explorateur remplace %1 par le fichier). Le menu contextuel Windows
+    n'apparaît que sur les FICHIERS de l'Explorateur, pas sur le texte
+    sélectionné dans les applications (limite Windows : le texte sélectionné
+    passe par le raccourci Ctrl+Alt+M).
+    """
     if getattr(sys, "frozen", False):
-        return f'"{sys.executable}"'
-    return f'"{sys.executable}" "{Path(__file__).resolve()}"'
+        return f'"{sys.executable}" "%1"'
+    return f'"{sys.executable}" "{Path(__file__).resolve()}" "%1"'
 
 
 def installed_menu_command() -> str:
@@ -298,8 +372,26 @@ class ChatPoc(tk.Tk):
     def _start_hotkey(self):
         try:
             self._hotkey = start_global_hotkey(self)
-        except Exception:
+        except Exception as exc:
             self._hotkey = None
+            self._append(f"⚠ Raccourci Ctrl+Alt+M : échec au démarrage ({exc})\n", "error")
+
+        def report():
+            installed = bool(self._hotkey and self._hotkey.get("installed"))
+            if installed:
+                self._append(
+                    "Raccourci global Ctrl+Alt+M actif ✔ "
+                    "(sélectionne du texte n'importe où, puis Ctrl+Alt+M)\n",
+                    "meta",
+                )
+            else:
+                error = (self._hotkey or {}).get("error", "")
+                detail = f" : {error}" if error else ""
+                self._append(
+                    f"⚠ Raccourci Ctrl+Alt+M NON actif{detail}\n", "error",
+                )
+
+        self.after(1500, report)
 
     def report_callback_exception(self, exc, val, tb):
         log_exception(exc, val, tb)
@@ -314,11 +406,15 @@ class ChatPoc(tk.Tk):
         self.backend_label = tk.Label(top, bg=BG, fg="#666")
         self.backend_label.pack(side="right")
         self._set_backend_label()
+        tk.Button(
+            top, text="📂 Joindre un fichier",
+            command=self._attach_file, relief="groove", cursor="hand2",
+        ).pack(side="left")
         if IS_WINDOWS:
             tk.Button(
                 top, text="Installer dans le menu contextuel",
                 command=self._install_menu, relief="groove", cursor="hand2",
-            ).pack(side="left")
+            ).pack(side="left", padx=(6, 0))
         # Bouton d'installation assistée d'Ollama : affiché seulement si le
         # diagnostic de démarrage ne détecte ni serveur ni installation.
         self.install_ollama_btn = tk.Button(
@@ -448,7 +544,11 @@ class ChatPoc(tk.Tk):
         if hint:
             lines.append(hint)
         if IS_WINDOWS and installed_menu_command() != expected_menu_command():
-            lines.append("Menu contextuel : non installé (ou mauvais chemin) — lancer avec --install-menu.")
+            lines.append(
+                "Menu contextuel : non installé (ou mauvais chemin) — bouton "
+                "« Installer dans le menu contextuel ». NB : il n'apparaît que sur "
+                "les fichiers de l'Explorateur ; le texte sélectionné passe par Ctrl+Alt+M."
+            )
         for line in lines:
             self.after(0, lambda text=line: self._append(text + "\n", "meta"))
 
@@ -619,11 +719,50 @@ class ChatPoc(tk.Tk):
         if rc == 0:
             messagebox.showinfo(
                 "MistralDePoche",
-                f"Entrée « {MENU_LABEL} » installée : clic droit sur une sélection → « {MENU_LABEL} ».",
+                f"Entrée « {MENU_LABEL} » installée : clic droit sur un FICHIER\n"
+                f"dans l'Explorateur → « {MENU_LABEL} » (son texte sera chargé).\n\n"
+                f"(Le menu contextuel Windows n'apparaît pas sur le texte\n"
+                f"sélectionné dans les applications : utilisez Ctrl+Alt+M.)",
             )
-            self._append("Menu contextuel installé ✔\n", "meta")
+            self._append(
+                "Menu contextuel installé ✔ (clic droit sur un fichier dans "
+                "l'Explorateur ; pour le texte sélectionné : Ctrl+Alt+M)\n",
+                "meta",
+            )
         else:
             messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
+
+    def _attach_file(self):
+        """Joindre un fichier texte (txt, md, docx) au contexte de discussion."""
+        path = filedialog.askopenfilename(
+            title="Joindre un fichier texte",
+            filetypes=[
+                ("Texte", "*.txt *.md *.docx *.py *.json *.csv *.log"),
+                ("Tous les fichiers", "*.*"),
+            ],
+        )
+        if not path:
+            return
+        text, error = read_file_text(path)
+        if error:
+            self._append(f"\n⚠️ Fichier non lu : {error}\n\n", "error")
+            return
+        self.selected_text = text
+        self.ctx_frame.pack(fill="x", padx=12, pady=4)
+        self._set_context(text)
+        if not self.entry.get("1.0", "end").strip():
+            self.entry.insert(
+                "1.0", "Voici le contenu de ce fichier. Peux-tu m'en discuter ?"
+            )
+        name = Path(path).name
+        self._append(
+            f"📄 Fichier joint : {name} ({len(text)} car.) — posez vos questions.\n\n",
+            "meta",
+        )
+        self.deiconify()
+        self.lift()
+        self.attributes("-topmost", True)
+        self.focus_force()
 
     def _append(self, text: str, tag: str):
         self.conversation.configure(state="normal")
@@ -739,6 +878,10 @@ def main() -> int:
         "--no-hotkey", action="store_true",
         help="Désactive le raccourci global Ctrl+Alt+M.",
     )
+    parser.add_argument(
+        "file", nargs="?", default=None,
+        help="Fichier texte à discuter (utilisé par le menu contextuel Windows).",
+    )
     args = parser.parse_args()
 
     if args.install_menu:
@@ -747,13 +890,23 @@ def main() -> int:
             if rc == 0:
                 messagebox.showinfo(
                     "MistralDePoche",
-                    f"Entrée « {MENU_LABEL} » installée dans le menu contextuel (clic droit).",
+                    f"Entrée « {MENU_LABEL} » installée : clic droit sur un FICHIER\n"
+                    f"dans l'Explorateur → « {MENU_LABEL} ».\n\n"
+                    f"(Le menu contextuel Windows n'apparaît pas sur le texte\n"
+                    f"sélectionné dans les applications : utilisez Ctrl+Alt+M.)",
                 )
             else:
                 messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
         return rc
+    file_text = ""
+    if args.file:
+        file_text, file_error = read_file_text(args.file)
+        if file_error:
+            print(f"Fichier non lu : {file_error}")
     if args.text is not None:
         selected = args.text
+    elif args.file and file_text:
+        selected = file_text
     elif args.no_capture:
         selected = ""
     else:
