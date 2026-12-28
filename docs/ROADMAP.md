@@ -78,13 +78,32 @@ Cap : aucun. Difficulté moyenne, itérative sur captures. Contenu :
 
 ## V2.0 « L'assistant de poste » : toujours là, bien intégré
 
-Contenu :
-- Icône tray avec historique, lancement au démarrage de Windows
-- Injection dans la sélection : « Appliquer » remplace le texte sélectionné
-- Prompts contextuels par application (fenêtre active -> agent)
-- Injection Word (pywin32), extension navigateur (lots isolés)
-- Suite E07 si besoin confirmé : sélection de passages pertinents dans la
-  bibliothèque (RAG local léger).
+D'où vient ce jalon : il ne vient PAS des exigences E01-E10 (servies par
+V1.1 à V1.5), mais du cadrage d'ORIGINE du projet (avant le POC : prompts
+contextuels par application, injection dans la sélection) et des idées
+notées dans le README (tray, Word, extension navigateur). C'est la version
+« qui fait tout » demandée au départ : l'assistant devient un organisme
+permanent du poste de travail.
+
+Concrètement, pour toi, chaque item :
+- **Icône tray + lancement au démarrage** : aujourd'hui tu dois relancer
+  l'exe à chaque besoin ; demain l'assistant vit dans la barre des tâches,
+  Ctrl+Alt+M fonctionne dès l'ouverture de session, l'historique des
+  conversations est accessible d'un clic.
+- **Injection dans la sélection** : tu sélectionnes une phrase (dans Word,
+  un mail, n'importe quoi), tu demandes « corrige », et l'appli REMPLACE la
+  phrase par la réponse. Aujourd'hui tu dois copier la réponse à la main.
+- **Prompts contextuels par application** : l'appli détecte la fenêtre
+  active (CATIA, Word, navigateur) et charge l'agent adapté automatiquement
+  (ex : CATIA -> agent Calcul Structure). Aujourd'hui l'agent est le même
+  partout.
+- **Injection Word** : la même injection, spécialisée pour Word via pywin32
+  (position du curseur, mise en forme conservée).
+- **Extension navigateur** : bouton MistralDePoche dans le navigateur pour
+  discuter de la page courante. Lot isolé, à cadrer seul.
+- **Suite E07 si besoin confirmé** : si la bibliothèque de V1.3 montre ses
+  limites, sélection de passages pertinents (RAG local léger) au lieu de
+  fichiers entiers.
 
 ## V3.0 « Confidentialité renforcée » : l'anonymiseur local
 
