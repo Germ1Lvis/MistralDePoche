@@ -16,6 +16,7 @@ La roadmap (docs/ROADMAP.md) organise ces exigences en jalons.
 | E08 | Maîtriser ce qui part en ligne : n'envoyer que la requête, jamais tout le contexte local ; les données pro restent locales | Haute (données pro) | Forte | V1.4 |
 | E09 | Passe d'anonymisation locale bidirectionnelle : pseudonymisation avant envoi cloud, retraduction au retour | Moyenne-haute | Très forte (gros cap) | V3.0 |
 | E10 | Dictée vocale des consignes | Très basse | Forte | V3.0 ou plus tard |
+| E11 | Paramètres de l'application : choix/mise à jour des modèles selon le PC, thème clair/sombre, limites machine | Moyenne | Mixte (voir détail) | V1.2 puis V1.5 |
 
 ## Précisions par exigence
 
@@ -69,6 +70,29 @@ arrivant à V3 avec tests dédiés et validation explicite avant chaque envoi.
 ### E10 : dictée vocale
 Transcription vocale locale des consignes. Pas une priorité ; à replacer quand
 le reste tient.
+
+### E11 : paramètres de l'application
+Demande du 28/12 (exigence oubliée puis ajoutée) : un panneau de réglages.
+Découpée honnêtement selon la faisabilité réelle :
+
+- **E11a - Choix et mise à jour des modèles (faisable à 100 %)** : lister
+  les modèles installés (API Ollama), télécharger, supprimer, choisir le
+  modèle par défaut ; un « profil machine » (4 / 8 / 16 Go) conseille des
+  modèles plus ou moins gros. Sert aussi le cas réel de Germain : un PC qui
+  passe de 8 à 16 Go peut se permettre mistral:7b ou gemma3:4b certains jours.
+  Placé en V1.2 (Transparence : savoir à qui l'on parle, et le choisir).
+- **E11b - Thème clair / sombre (faisable à 100 %)** : palette de couleurs
+  dans la configuration, bascule sans redémarrage si possible.
+  Placé en V1.5 (Confort).
+- **E11c - Limites machine, CPU % et RAM (approximation seulement)** :
+  Ollama ne permet PAS de plafonner son CPU en pourcentage ni sa RAM.
+  Ce qui est réellement contrôlable : (1) priorité de processus de
+  l'inférence (basse priorité Windows : l'analyse cède le CPU aux autres
+  applications, réponse plus lente mais machine fluide), (2) le choix du
+  modèle et la taille de la fenêtre de contexte, qui fixent la RAM consommée.
+  Le panneau proposera donc « priorité basse » et « profil machine », pas
+  de faux réglages en % qui ne feraient rien.
+  Placé en V1.5 (Confort), avec la note d'honnêteté affichée dans l'appli.
 
 ## Pool d'exigences déjà connues (à replacer dans les jalons)
 

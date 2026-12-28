@@ -47,6 +47,10 @@ Cap : aucun. Difficulté moyenne. Contenu :
   sous chaque message + état permanent visible, bascule cloud uniquement sur
   proposition avec validation, retest de l'accès en ligne, les deux backends
   testés indépendamment.
+- E11a : panneau modèles : liste des modèles installés, téléchargement,
+  suppression, choix du modèle par défaut ; profil machine (4 / 8 / 16 Go)
+  qui conseille des modèles plus ou moins gros (mistral:7b, gemma3:4b
+  deviennent proposés sur un profil 16 Go).
 
 ## V1.3 « Bibliothèque locale » : mes dossiers, en local (priorité Germain)
 
@@ -74,6 +78,11 @@ Cap : aucun. Difficulté moyenne, itérative sur captures. Contenu :
   Mistral chat), volet clé cachable, passes d'arrangement définies ensemble.
 - E06 : clé persistante entre sessions, stockage chiffré (DPAPI Windows),
   jamais en clair.
+- E11b : thème clair / sombre.
+- E11c : limites machine, en version honnête : priorité de processus basse
+  pour l'inférence (l'analyse cède le CPU, réponse plus lente mais poste
+  fluide) + profil machine ; pas de faux réglages en % de CPU ou de RAM
+  (Ollama ne les permet pas, l'appli ne les fera pas croire).
 - Pool : bouton Réessayer, choix de l'agent dans l'exe.
 
 ## V2.0 « L'assistant de poste » : toujours là, bien intégré
