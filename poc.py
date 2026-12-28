@@ -390,7 +390,10 @@ class ChatPoc(tk.Tk):
         try:
             self._status_check_inner()
         except Exception as exc:
-            self.after(0, lambda: self._append(f"(diagnostic de démarrage en échec : {exc})\n", "meta"))
+            # exc est supprime par Python a la fin du bloc except : on evalue
+            # le message tout de suite, la lambda ne doit pas capturer exc.
+            message = f"(diagnostic de démarrage en échec : {exc})\n"
+            self.after(0, lambda: self._append(message, "meta"))
 
     def _status_check_inner(self):
         lines = []
@@ -608,7 +611,10 @@ class ChatPoc(tk.Tk):
                     on_chunk=on_chunk,
                 )
             except Exception as exc:
-                self.after(0, lambda: self._append(f"\n⚠️ {exc}\n\n", "error"))
+                # exc est supprime par Python a la fin du bloc except : le
+                # message doit etre evalue ici, pas dans la lambda diferee.
+                message = f"\n⚠️ {exc}\n\n"
+                self.after(0, lambda: self._append(message, "error"))
                 return
             self.history.append({"role": "assistant", "content": reply})
             self.after(0, lambda: self._append("\n\n", "assistant"))

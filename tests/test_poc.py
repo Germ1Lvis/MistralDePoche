@@ -132,3 +132,24 @@ def test_build_setx_command():
 def test_save_api_key_persistent_off_windows(monkeypatch):
     monkeypatch.setattr(poc, "IS_WINDOWS", False)
     assert poc.save_api_key_persistent("MISTRAL_API_KEY", "sk-1") is False
+
+
+def test_error_callbacks_do_not_capture_exc():
+    """
+    Regression (retour terrain n°2) : Python supprime la variable d'exception
+    a la fin du bloc except. Un callback Tk differe (lambda) ne doit donc jamais
+    referencer exc directement, sinon NameError :
+    "cannot access free variable 'exc' where it is not associated with a value".
+    """
+    import re
+
+    src = Path(poc.__file__).read_text(encoding="utf-8")
+    handlers = re.findall(r"except [\w.]+ as exc:\n((?:[ \t]+.*\n)+)", src)
+    assert handlers, "aucun handler except ... as exc trouve dans poc.py"
+    faulty = [
+        line.strip()
+        for body in handlers
+        for line in body.splitlines()
+        if "lambda" in line and "{exc}" in line
+    ]
+    assert not faulty, f"lambda capturant exc (NameError diffee) : {faulty}"
