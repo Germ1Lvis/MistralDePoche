@@ -10,10 +10,10 @@ La roadmap (docs/ROADMAP.md) organise ces exigences en jalons.
 | E02 | Analyse simple d'images (jpg, png, presse-papiers) | Haute | Moyenne (vision locale légère ou cloud validé) | V1.1 |
 | E03 | Menu contextuel qui marche vraiment | Haute | À diagnostiquer (retour terrain) | V1.1 |
 | E04 | Savoir à tout instant si je parle au LOCAL ou au CLOUD, et maîtriser la bascule ; les deux backends indépendants | Haute | Moyenne | V1.2 |
-| E05 | Refonte graphique : contexte rapproché de la conversation, volets cachables (clé), petits arrangements d'ergonomie | Moyenne | Moyenne (itérative) | V1.3 |
-| E06 | La clé saisie en session survit à la session suivante | Moyenne | Moyenne (stockage chiffré) | V1.3 |
-| E07 | Accès à des dossiers : fichiers donnés en contexte d'une conversation, ou bibliothèque permanente disponible à chaque démarrage | Haute | Forte (cap : sélection des passages pertinents) | V1.4 puis V2.x |
-| E08 | Maîtriser ce qui part en ligne : n'envoyer que la requête, jamais tout le contexte local ; les données pro restent locales | Haute (données pro) | Forte | V1.5 |
+| E05 | Refonte graphique : contexte rapproché de la conversation, volets cachables (clé), petits arrangements d'ergonomie | Moyenne | Moyenne (itérative) | V1.5 |
+| E06 | La clé saisie en session survit à la session suivante | Moyenne | Moyenne (stockage chiffré) | V1.5 |
+| E07 | Accès à des dossiers : fichiers donnés en contexte d'une conversation, ou bibliothèque permanente disponible à chaque démarrage | Haute | Forte (cap : sélection des passages pertinents) | V1.3 puis V2.x |
+| E08 | Maîtriser ce qui part en ligne : n'envoyer que la requête, jamais tout le contexte local ; les données pro restent locales | Haute (données pro) | Forte | V1.4 |
 | E09 | Passe d'anonymisation locale bidirectionnelle : pseudonymisation avant envoi cloud, retraduction au retour | Moyenne-haute | Très forte (gros cap) | V3.0 |
 | E10 | Dictée vocale des consignes | Très basse | Forte | V3.0 ou plus tard |
 
@@ -49,7 +49,7 @@ Deux usages : (1) donner un dossier en contexte d'une conversation, (2) une
 « bibliothèque » déclarée une fois, disponible à chaque démarrage, souvent
 des PDF, traitée localement. Cap technique assumé : un modèle local léger ne
 peut pas ingérer une bibliothèque entière. Jalons : d'abord liste des fichiers
-+ lecture à la demande + recherche par nom et mot-clé (V1.4), puis sélection
++ lecture à la demande + recherche par nom et mot-clé (V1.3), puis sélection
 de passages pertinents / RAG local si le besoin se confirme (V2.x).
 
 ### E08 : maîtrise des exports cloud

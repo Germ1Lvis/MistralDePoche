@@ -2,7 +2,7 @@
 
 Document vivant, tenu à jour à chaque jalon. Les exigences détaillées (avec
 priorités et difficultés) sont dans docs/EXIGENCES.md. Décisions de Germain
-du 28/12/2026.
+du 28/12/2026 : bibliothèque avant ergonomie.
 
 ## Principes (cadrage, non négociables)
 
@@ -48,7 +48,26 @@ Cap : aucun. Difficulté moyenne. Contenu :
   proposition avec validation, retest de l'accès en ligne, les deux backends
   testés indépendamment.
 
-## V1.3 « Confort » : ergonomie et persistance
+## V1.3 « Bibliothèque locale » : mes dossiers, en local (priorité Germain)
+
+Cap 1 : sélection de contenu. Un modèle local léger ne peut pas ingérer un
+dossier entier ; l'appli doit choisir quoi montrer. Contenu :
+- E07 : donner un dossier en contexte d'une conversation (liste + lecture
+  à la demande) ; bibliothèque déclarée une fois, disponible à chaque
+  démarrage, souvent des PDF ; recherche par nom de fichier et mot-clé ;
+  tout traité localement, jamais exporté (prépare E08).
+- Suite E07 en V2.x seulement si nécessaire : sélection de passages
+  pertinents / RAG local léger.
+
+## V1.4 « Export maîtrisé » : le cloud ne voit que ce que je décide
+
+Cap : séparation nette contexte local / conversation. Contenu :
+- E08 : quand une conversation à contexte local interroge le cloud, n'envoyer
+  que la requête nécessaire ; périmètre d'envoi visible et paramétrable ;
+  aucun contexte bibliothèque/dossier ne part sans décision explicite.
+- Pool : plusieurs conversations conservées (onglets, persistance).
+
+## V1.5 « Confort » : ergonomie et persistance
 
 Cap : aucun. Difficulté moyenne, itérative sur captures. Contenu :
 - E05 : refonte graphique : contexte rapproché de la saisie (esprit « + » de
@@ -57,23 +76,6 @@ Cap : aucun. Difficulté moyenne, itérative sur captures. Contenu :
   jamais en clair.
 - Pool : bouton Réessayer, choix de l'agent dans l'exe.
 
-## V1.4 « Bibliothèque locale » : mes dossiers, en local
-
-Cap 1 : sélection de contenu. Un modèle local léger ne peut pas ingérer un
-dossier entier ; l'appli doit choisir quoi montrer. Contenu :
-- E07 : donner un dossier en contexte d'une conversation (liste + lecture
-  à la demande) ; bibliothèque déclarée une fois, disponible à chaque
-  démarrage, souvent des PDF ; recherche par nom de fichier et mot-clé ;
-  tout traité localement, jamais exporté (prépare E08).
-
-## V1.5 « Export maîtrisé » : le cloud ne voit que ce que je décide
-
-Cap : séparation nette contexte local / conversation. Contenu :
-- E08 : quand une conversation à contexte local interroge le cloud, n'envoyer
-  que la requête nécessaire ; périmètre d'envoi visible et paramétrable ;
-  aucun contexte bibliothèque/dossier ne part sans décision explicite.
-- Pool : plusieurs conversations conservées (onglets, persistance).
-
 ## V2.0 « L'assistant de poste » : toujours là, bien intégré
 
 Contenu :
@@ -81,8 +83,8 @@ Contenu :
 - Injection dans la sélection : « Appliquer » remplace le texte sélectionné
 - Prompts contextuels par application (fenêtre active -> agent)
 - Injection Word (pywin32), extension navigateur (lots isolés)
-- Suite E07 si besoin : sélection de passages pertinents dans la
-  bibliothèque (RAG local léger), seulement si V1.4 l'a rendu nécessaire.
+- Suite E07 si besoin confirmé : sélection de passages pertinents dans la
+  bibliothèque (RAG local léger).
 
 ## V3.0 « Confidentialité renforcée » : l'anonymiseur local
 
