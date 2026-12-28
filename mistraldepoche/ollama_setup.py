@@ -63,5 +63,10 @@ def run_installer(installer_path: str) -> bool:
 
 def pull_model(model: str = MODEL_DEFAULT) -> bool:
     """Télécharge le modèle ; True si ollama pull sort sans erreur."""
-    proc = subprocess.run(build_pull_command(model), capture_output=True, text=True)
+    proc = subprocess.run(
+        build_pull_command(model),
+        capture_output=True,
+        text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     return proc.returncode == 0

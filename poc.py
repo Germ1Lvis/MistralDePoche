@@ -86,6 +86,15 @@ def backend_hint(backend: str, config: dict, reachable: bool = True) -> str:
     return ""
 
 
+def is_model_missing_error(error_text: str, backend: str) -> bool:
+    """Vrai si l'erreur indique un modèle Ollama absent (404 « model not found »).
+
+    Sert à proposer le téléchargement du modèle quand Ollama tourne mais
+    que le modèle par défaut n'a jamais été téléchargé.
+    """
+    return backend == "ollama" and "not found" in error_text
+
+
 def apply_api_key(config: dict, key: str) -> str:
     """Enregistre la clé dans l'environnement du processus (jamais dans un fichier).
 
@@ -316,6 +325,12 @@ class ChatPoc(tk.Tk):
             top, text="Installer Ollama...",
             command=self._offer_ollama_install, relief="groove", cursor="hand2",
         )
+        # Bouton de téléchargement du modèle : affiché si Ollama est détecté
+        # mais que le modèle par défaut n'est pas encore téléchargé.
+        self.pull_model_btn = tk.Button(
+            top, text="Télécharger le modèle...",
+            command=self._ask_pull_model, relief="groove", cursor="hand2",
+        )
 
         if not mistral_api_key(self.config):
             self.key_frame = tk.Frame(self, bg=BG)
@@ -404,9 +419,15 @@ class ChatPoc(tk.Tk):
             lines.append(f"Backend : API Mistral — {state}.")
         else:
             base = self.config.get("ollama_base_url", "http://localhost:11434").rstrip("/")
+            model_names = []
             try:
-                reachable = requests.get(f"{base}/api/tags", timeout=2).status_code == 200
-            except requests.RequestException:
+                response = requests.get(f"{base}/api/tags", timeout=2)
+                reachable = response.status_code == 200
+                if reachable:
+                    model_names = [
+                        m.get("name", "") for m in (response.json().get("models") or [])
+                    ]
+            except (requests.RequestException, ValueError):
                 reachable = False
             lines.append(
                 f"Backend : Ollama local — {'détecté' if reachable else 'NON détecté'} ({base})."
@@ -414,6 +435,15 @@ class ChatPoc(tk.Tk):
             if not reachable and not ollama_setup.is_installed():
                 lines.append("Ollama n'est pas installé sur ce PC (bouton « Installer Ollama... »).")
                 self.after(0, lambda: self.install_ollama_btn.pack(side="left", padx=(6, 0)))
+            if reachable:
+                model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+                family = model.split(":")[0] + ":"
+                if not any(name == model or name.startswith(family) for name in model_names):
+                    lines.append(
+                        f"Modèle {model} pas encore téléchargé : Ollama ne peut pas "
+                        f"répondre (bouton « Télécharger le modèle... »)."
+                    )
+                    self.after(0, lambda: self.pull_model_btn.pack(side="left", padx=(6, 0)))
         hint = backend_hint(self.backend, self.config, reachable)
         if hint:
             lines.append(hint)
@@ -427,11 +457,22 @@ class ChatPoc(tk.Tk):
         self.backend = resolve_backend(self.config)
         self._set_backend_label()
         self.install_ollama_btn.pack_forget()
+        self.pull_model_btn.pack_forget()
         threading.Thread(target=self._status_check, daemon=True).start()
+
+    def _ask_yesno(self, text: str) -> bool:
+        """Question modale toujours visible : la fenêtre POC est topmost et
+        les boîtes de dialogue Tk s'afficheraient derrière ; on retire topmost
+        le temps de la question, puis on le rétablit."""
+        self.attributes("-topmost", False)
+        try:
+            return messagebox.askyesno("MistralDePoche", text)
+        finally:
+            self.attributes("-topmost", True)
 
     def _offer_ollama_install(self):
         """Installation assistée d'Ollama : chaque étape demande une validation explicite."""
-        confirm = messagebox.askyesno(
+        confirm = self._ask_yesno(
             "MistralDePoche",
             "Installer Ollama maintenant ?\n\n"
             "Étapes proposées :\n"
@@ -468,8 +509,15 @@ class ChatPoc(tk.Tk):
                             if tenth != last_tenth:
                                 log(f"  Téléchargement : {min(100, tenth * 10)} %")
                                 last_tenth = tenth
-            log("Installation silencieuse d'Ollama...")
-            if not ollama_setup.run_installer(str(dest)):
+            log("Installation d'Ollama (sa fenêtre peut s'afficher par-dessus, suivez sa progression)...")
+            # La fenêtre POC est topmost : elle masquerait l'installateur.
+            # On retire topmost le temps de l'installation, puis on le rétablit.
+            self.after(0, lambda: self.attributes("-topmost", False))
+            try:
+                install_ok = ollama_setup.run_installer(str(dest))
+            finally:
+                self.after(0, lambda: self.attributes("-topmost", True))
+            if not install_ok:
                 log("Échec de l'installation d'Ollama (l'installateur a signalé une erreur).")
                 return
             exe = ollama_setup.ollama_executable()
@@ -495,7 +543,7 @@ class ChatPoc(tk.Tk):
 
     def _ask_pull_model(self):
         model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
-        if not messagebox.askyesno(
+        if not self._ask_yesno(
             "MistralDePoche",
             f"Télécharger maintenant le modèle {model} (environ 4,5 Go) ?\n\n"
             f"Sans modèle, Ollama ne peut pas répondre. Il peut aussi être\n"
@@ -615,6 +663,10 @@ class ChatPoc(tk.Tk):
                 # message doit etre evalue ici, pas dans la lambda diferee.
                 message = f"\n⚠️ {exc}\n\n"
                 self.after(0, lambda: self._append(message, "error"))
+                if is_model_missing_error(message, self.backend):
+                    # Ollama est là mais le modèle manque : proposer le
+                    # téléchargement (avec validation explicite).
+                    self.after(0, self._ask_pull_model)
                 return
             self.history.append({"role": "assistant", "content": reply})
             self.after(0, lambda: self._append("\n\n", "assistant"))

@@ -153,3 +153,12 @@ def test_error_callbacks_do_not_capture_exc():
         if "lambda" in line and "{exc}" in line
     ]
     assert not faulty, f"lambda capturant exc (NameError diffee) : {faulty}"
+
+
+def test_is_model_missing_error():
+    assert poc.is_model_missing_error(
+        'http://localhost:11434/api/chat a répondu 404 : {"error":"model \'mistral:7b\' not found"}',
+        "ollama",
+    )
+    assert not poc.is_model_missing_error("connexion impossible", "ollama")
+    assert not poc.is_model_missing_error("model not found", "mistral")
