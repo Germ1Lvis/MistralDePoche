@@ -28,9 +28,28 @@ def test_build_messages_with_selection_and_history():
         {"role": "assistant", "content": "R1"},
     ]
     messages = build_messages("mon texte sélectionné", history, "Q2")
-    assert [m["role"] for m in messages] == ["system", "system", "user", "assistant", "user"]
-    assert "mon texte sélectionné" in messages[1]["content"]
+    assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
+    assert "mon texte sélectionné" in messages[0]["content"]
+    assert SYSTEM_PROMPT in messages[0]["content"], (
+        "le contexte doit etre fusionne dans le system principal"
+    )
     assert messages[-1] == {"role": "user", "content": "Q2"}
+
+
+def test_build_messages_single_system_message():
+    """Regression (retour terrain n°7) : un 2e message system est ignore par
+    l'API Mistral, le contexte (fichier joint) etait perdu."""
+    history = [
+        {"role": "user", "content": "Q1"},
+        {"role": "assistant", "content": "R1"},
+    ]
+    messages = build_messages("CONTENU DU FICHIER JOINT", history, "Q2")
+    assert [m["role"] for m in messages].count("system") == 1, (
+        "un seul message system doit etre envoye"
+    )
+    assert "CONTENU DU FICHIER JOINT" in messages[0]["content"], (
+        "le modele doit voir le contenu du fichier joint"
+    )
 
 
 def test_poc_model_cloud_and_local():
@@ -294,3 +313,108 @@ def test_read_file_text_truncated(tmp_path):
     assert err == ""
     assert text.endswith("(fichier tronqué)")
     assert len(text) < 100
+
+
+def test_hotkey_hook_avoids_wintypes_ulong_ptr():
+    """Regression (retour terrain n°7) : wintypes.ULONG_PTR n'existe pas en
+    Python 3.12, le hook plantait au demarrage. Le module doit definir son
+    ULONG_PTR via ctypes.c_size_t."""
+    import inspect
+
+    source = inspect.getsource(poc.start_global_hotkey)
+    assert "wintypes.ULONG_PTR" not in source, (
+        "wintypes.ULONG_PTR n'existe pas et fait planter le hook"
+    )
+    assert "ULONG_PTR = ctypes.c_size_t" in source, (
+        "ULONG_PTR doit etre defini via ctypes.c_size_t"
+    )
+
+
+def test_new_conversation_clears_everything():
+    appended = []
+
+    class FakeConv:
+        def __init__(self):
+            self.deleted = []
+
+        def delete(self, start, end):
+            self.deleted.append((start, end))
+
+        def configure(self, **kwargs):
+            pass
+
+    class FakeFrame:
+        def __init__(self):
+            self.unpacked = False
+
+        def pack_forget(self):
+            self.unpacked = True
+
+    class FakeEntry:
+        def __init__(self):
+            self.focused = False
+
+        def focus_set(self):
+            self.focused = True
+
+    class FakeApp:
+        def __init__(self):
+            self.history = [
+                {"role": "user", "content": "Q1"},
+                {"role": "assistant", "content": "R1"},
+            ]
+            self.selected_text = "du texte joint"
+            self.conversation = FakeConv()
+            self.ctx_frame = FakeFrame()
+            self.entry = FakeEntry()
+
+        def _append(self, text, tag=None):
+            appended.append((text, tag))
+
+    app = FakeApp()
+    poc.ChatPoc._new_conversation(app)
+    assert app.history == [], "l'historique doit etre vide"
+    assert app.selected_text == "", "le contexte doit etre efface"
+    assert app.ctx_frame.unpacked, "le cadre de contexte doit etre masque"
+    assert ("1.0", "end") in app.conversation.deleted, "l'affichage doit etre vide"
+    assert app.entry.focused, "le curseur doit revenir a la saisie"
+    assert any(tag == "meta" for _, tag in appended), "un message meta doit confirmer le flush"
+
+
+def test_forget_last_removes_last_exchange():
+    appended = []
+
+    class FakeApp:
+        def __init__(self):
+            self.history = [
+                {"role": "user", "content": "Q1"},
+                {"role": "assistant", "content": "R1"},
+                {"role": "user", "content": "Q2"},
+                {"role": "assistant", "content": "R2"},
+            ]
+
+        def _append(self, text, tag=None):
+            appended.append(text)
+
+    app = FakeApp()
+    poc.ChatPoc._forget_last(app)
+    assert [m["content"] for m in app.history] == ["Q1", "R1"], (
+        "la derniere question et sa reponse doivent disparaitre de la memoire du modele"
+    )
+    assert any("retiré" in t for t in appended), "un message meta doit expliquer le retrait"
+
+
+def test_forget_last_on_empty_history():
+    appended = []
+
+    class FakeApp:
+        def __init__(self):
+            self.history = []
+
+        def _append(self, text, tag=None):
+            appended.append(text)
+
+    app = FakeApp()
+    poc.ChatPoc._forget_last(app)
+    assert app.history == []
+    assert any("rien à retirer" in t for t in appended)

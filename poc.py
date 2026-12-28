@@ -12,9 +12,12 @@
 - raccourci global Ctrl+Alt+M (état affiché au démarrage : actif ou erreur)
 - bouton « Joindre un fichier » : txt, md, docx (pdf à venir), texte injecté
   dans la discussion ; clic droit sur un fichier dans l'Explorateur = pareil
+- gestion de la conversation : « 🧹 Nouvelle conversation » (efface tout) et
+  « ↩️ Retirer le dernier échange » (le modèle oublie la dernière question)
 
 Hors périmètre POC (à ajuster plus tard) : choix d'agent, prompts contextuels
-par application, injection dans la sélection, lecture des pdf et images.
+par application, injection dans la sélection, lecture des pdf et images,
+plusieurs conversations conservées.
 
 Usage : MistralDePoche-POC.exe [--text "..."] [--no-capture] [--install-menu]
         MistralDePoche-POC.exe chemin/vers/fichier.txt
@@ -61,16 +64,20 @@ def poc_model(config: dict, backend: str) -> str:
 
 
 def build_messages(selected_text: str, history: list, user_text: str) -> list:
-    """Construit la liste de messages envoyée au backend."""
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    """Construit la liste de messages envoyée au backend.
+
+    Important : le contexte (sélection ou fichier joint) est FUSIONNÉ dans
+    le message system principal. L'API Mistral n'honore pas un deuxième
+    message "system" séparé : le contexte serait silencieusement perdu et
+    le modèle répondrait comme s'il n'avait rien reçu (retour terrain n°7).
+    """
+    system = SYSTEM_PROMPT
     if selected_text:
-        messages.append({
-            "role": "system",
-            "content": (
-                "Texte sélectionné par l'utilisateur (contexte) :\n"
-                f'"""\n{selected_text}\n"""'
-            ),
-        })
+        system += (
+            "\n\nTexte joint par l'utilisateur (contexte de la discussion) :\n"
+            f'"""\n{selected_text}\n"""'
+        )
+    messages = [{"role": "system", "content": system}]
     messages.extend(history)
     messages.append({"role": "user", "content": user_text})
     return messages
@@ -208,13 +215,18 @@ def start_global_hotkey(app):
     import ctypes
     from ctypes import wintypes
 
+    # ULONG_PTR n'existe pas dans ctypes.wintypes (Python 3.12) :
+    # c_size_t fait la taille d'un pointeur (32/64 bits), c'est l'équivalent
+    # officiel recommandé par la doc ctypes (retour terrain n°7).
+    ULONG_PTR = ctypes.c_size_t
+
     class KBDLLHOOKSTRUCT(ctypes.Structure):
         _fields_ = [
             ("vkCode", wintypes.DWORD),
             ("scanCode", wintypes.DWORD),
             ("flags", wintypes.DWORD),
             ("time", wintypes.DWORD),
-            ("dwExtraInfo", wintypes.ULONG_PTR),
+            ("dwExtraInfo", ULONG_PTR),
         ]
 
     user32 = ctypes.windll.user32
@@ -467,6 +479,18 @@ class ChatPoc(tk.Tk):
         self.conversation.tag_configure("assistant", foreground="#222")
         self.conversation.tag_configure("error", foreground="#c0392b")
         self.conversation.tag_configure("meta", foreground="#999")
+
+        # Gestion de la conversation : effacer tout, ou retirer le dernier échange.
+        tools = tk.Frame(self, bg=BG)
+        tools.pack(fill="x", padx=12, pady=(0, 2))
+        tk.Button(
+            tools, text="🧹 Nouvelle conversation",
+            command=self._new_conversation, relief="groove", cursor="hand2",
+        ).pack(side="left")
+        tk.Button(
+            tools, text="↩️ Retirer le dernier échange",
+            command=self._forget_last, relief="groove", cursor="hand2",
+        ).pack(side="left", padx=(6, 0))
 
         bottom = tk.Frame(self, bg=BG)
         bottom.pack(fill="x", padx=12, pady=(2, 10))
@@ -855,6 +879,39 @@ class ChatPoc(tk.Tk):
             return
         self.clipboard_clear()
         self.clipboard_append(last_assistant)
+
+    def _new_conversation(self):
+        """Efface tout : historique, contexte, sélection et affichage."""
+        self.history.clear()
+        self.selected_text = ""
+        self.ctx_frame.pack_forget()
+        self.conversation.configure(state="normal")
+        self.conversation.delete("1.0", "end")
+        self.conversation.configure(state="disabled")
+        self._append("🧹 Nouvelle conversation (contexte et historique effacés)\n\n", "meta")
+        self.entry.focus_set()
+
+    def _forget_last(self):
+        """Retire le dernier échange de la mémoire du modèle.
+
+        Enlève la dernière question ET les réponses qui suivent. Le texte
+        reste affiché à l'écran, mais le modèle ne le recevra plus.
+        """
+        removed = 0
+        while self.history and self.history[-1]["role"] == "assistant":
+            self.history.pop()
+            removed += 1
+        if self.history and self.history[-1]["role"] == "user":
+            self.history.pop()
+            removed += 1
+        if removed == 0:
+            self._append("(rien à retirer : aucune question envoyée pour l'instant)\n\n", "meta")
+            return
+        self._append(
+            f"↩️ Dernier échange retiré de la mémoire du modèle ({removed} message(s)). "
+            "Le texte reste affiché ci-dessus, mais le modèle ne le verra plus.\n\n",
+            "meta",
+        )
 
 
 def main() -> int:
