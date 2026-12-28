@@ -95,6 +95,25 @@ def build_vision_messages(user_text: str, images: list = None) -> list:
     return messages
 
 
+def empty_reply_notice(has_images: bool) -> str:
+    """Message affiché quand le modèle répond une chaîne vide.
+
+    Retour terrain lot 1 : moondream, quand il ne sait pas quoi dire d'une
+    image, renvoie parfois une réponse vide et l'interface n'affichait que
+    « Réponse terminée ». On rend l'échec visible et actionnable.
+    """
+    if has_images:
+        return (
+            "⚠️ Réponse vide : le modèle vision local n'a rien dit sur cette "
+            "image. Reformulez la question (ex. « Décris cette image en "
+            "détail ») ou joignez une image plus simple.\n\n"
+        )
+    return (
+        "⚠️ Réponse vide : le modèle n'a rien répondu. Reformulez la question "
+        "ou relancez.\n\n"
+    )
+
+
 def build_messages(
     selected_text: str, history: list, user_text: str, images: list = None
 ) -> list:
@@ -191,6 +210,9 @@ VK_CONTROL = 0x11
 VK_MENU = 0x12
 VK_M = 0x4D
 WM_KEYDOWN = 0x0100
+# Avec Alt maintenu, Windows livre WM_SYSKEYDOWN au hook bas niveau,
+# pas WM_KEYDOWN : Ctrl+Alt+M n'etait jamais vu (retour terrain lot 1).
+WM_SYSKEYDOWN = 0x0104
 WH_KEYBOARD_LL = 13
 
 
@@ -359,7 +381,9 @@ def start_global_hotkey(app):
 
     def callback(code, wParam, lParam):
         try:
-            if code == 0 and wParam == WM_KEYDOWN:
+            # Alt maintenu => WM_SYSKEYDOWN : tester les deux, sinon
+            # Ctrl+Alt+M passe inapercu du hook (retour terrain lot 1).
+            if code == 0 and wParam in (WM_KEYDOWN, WM_SYSKEYDOWN):
                 kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
                 ctrl = user32.GetAsyncKeyState(VK_CONTROL) & 0x8000
                 alt = user32.GetAsyncKeyState(VK_MENU) & 0x8000
@@ -369,8 +393,11 @@ def start_global_hotkey(app):
             pass
         return user32.CallNextHookEx(state["hook"], code, wParam, lParam)
 
+    # LRESULT fait 64 bits : c_long (32 bits) tronquerait la valeur de
+    # retour sur un process 64 bits.
+    user32.CallNextHookEx.restype = ctypes.c_ssize_t
     state["proc"] = ctypes.WINFUNCTYPE(
-        ctypes.c_long, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
+        ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
     )(callback)
 
     def runner():
@@ -1067,10 +1094,20 @@ class ChatPoc(tk.Tk):
                     # concerné est celui qui vient d'échouer (chat ou vision).
                     self.after(0, lambda: self._ask_pull_model(model))
                 return
-            self.history.append({"role": "assistant", "content": reply})
+            reply_text = reply.strip()
+            if reply_text:
+                self.history.append({"role": "assistant", "content": reply})
+            else:
+                # Réponse vide (retour terrain lot 1) : dire ce qui se passe
+                # au lieu d'un « Réponse terminée » seul, et ne pas polluer
+                # l'historique avec une réponse vide.
+                notice = empty_reply_notice(bool(images))
+                self.after(0, self._clear_thinking)
+                self.after(0, lambda: self._append(notice, "error"))
             elapsed = time.time() - started
             done = f"\n\n✅ Réponse terminée ({elapsed:.1f} s)\n\n"
-            self.after(0, lambda: self._append("\n\n", "assistant"))
+            if reply_text:
+                self.after(0, lambda: self._append("\n\n", "assistant"))
             self.after(0, lambda: self._append(done, "meta"))
 
         threading.Thread(target=worker, daemon=True).start()

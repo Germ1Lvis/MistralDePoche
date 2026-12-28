@@ -1,3 +1,4 @@
+import inspect
 import sys
 from pathlib import Path
 
@@ -567,3 +568,40 @@ def test_build_vision_messages_french_and_compact():
     assert "Que vois-tu ?" in messages[-1]["content"]
     messages = poc.build_vision_messages("Describe this image")
     assert "images" not in messages[-1]
+
+
+def test_hotkey_hook_accepts_syskeydown():
+    """Regression (retour terrain lot 1) : avec Alt maintenu, Windows livre
+    WM_SYSKEYDOWN au hook bas niveau, pas WM_KEYDOWN. Ctrl+Alt+M n'etait
+    donc jamais detecte. Le callback doit accepter les deux."""
+    assert poc.WM_SYSKEYDOWN == 0x0104, "WM_SYSKEYDOWN vaut 0x0104"
+    source = inspect.getsource(poc.start_global_hotkey)
+    assert "wParam in (WM_KEYDOWN, WM_SYSKEYDOWN)" in source, (
+        "Alt modifie le message en WM_SYSKEYDOWN : le hook doit tester les deux"
+    )
+    assert "ctypes.c_ssize_t" in source, (
+        "LRESULT fait 64 bits : c_long tronquerait le retour du callback"
+    )
+
+
+def test_empty_reply_notice_variants():
+    """Retour terrain lot 1 : quand le modele repond vide, l'interface doit
+    le dire au lieu d'afficher seulement « Reponse terminee »."""
+    notice_image = poc.empty_reply_notice(True)
+    notice_text = poc.empty_reply_notice(False)
+    assert "Réponse vide" in notice_image and "Réponse vide" in notice_text
+    assert "image" in notice_image
+    assert "image" not in notice_text or "n'a rien dit" in notice_text
+    assert notice_image.startswith("⚠️")
+
+
+def test_send_handles_empty_reply():
+    """Source-scan : le worker de _send doit brancher empty_reply_notice
+    quand la reponse est vide (comportement GUI non testable hors Windows)."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert "empty_reply_notice" in source, (
+        "une reponse vide doit declencher un message visible a l'utilisateur"
+    )
+    assert "reply.strip()" in source, (
+        "la detection de reponse vide doit ignorer les blancs"
+    )
