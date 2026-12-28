@@ -112,7 +112,7 @@ def test_error_logging_installs_hooks():
 
 
 def test_error_log_path_name():
-    assert poc._error_log_path().name == "MistralDePoche-POC.error.log"
+    assert poc._error_log_path().name == "MistralDePoche.error.log"
 
 
 def test_log_exception_writes_file(tmp_path, monkeypatch):
@@ -261,12 +261,12 @@ def test_expected_menu_command_frozen():
     old_executable = poc.sys.executable
     try:
         poc.sys.frozen = True
-        poc.sys.executable = "C:/outils/MistralDePoche-POC.exe"
+        poc.sys.executable = "C:/outils/MistralDePoche.exe"
         command = poc.expected_menu_command()
     finally:
         poc.sys.frozen = old_frozen
         poc.sys.executable = old_executable
-    assert command.startswith('"C:/outils/MistralDePoche-POC.exe"')
+    assert command.startswith('"C:/outils/MistralDePoche.exe"')
     assert '"%1"' in command, "l'exe doit recevoir le fichier clique-droit via %1"
 
 
@@ -604,4 +604,18 @@ def test_send_handles_empty_reply():
     )
     assert "reply.strip()" in source, (
         "la detection de reponse vide doit ignorer les blancs"
+    )
+
+
+def test_app_name_and_version():
+    """Retour terrain : l'app ne s'appelle plus MistralDePoche-POC.
+    Le titre de la fenetre doit porter le nom et la version."""
+    assert poc.APP_VERSION == "1.1"
+    source = inspect.getsource(poc.ChatPoc._build_ui)
+    assert 'f"MistralDePoche V{APP_VERSION}"' in source, (
+        "le titre doit afficher MistralDePoche et sa version, sans suffixe POC"
+    )
+    main_source = inspect.getsource(poc)
+    assert "MistralDePoche-POC" not in main_source, (
+        "le nom d'epoque POC ne doit plus apparaitre dans poc.py"
     )

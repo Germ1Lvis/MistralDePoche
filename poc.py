@@ -1,4 +1,4 @@
-"""POC exécutable MistralDePoche : micro-fonctions de base uniquement.
+"""MistralDePoche : assistant Mistral portable (chat, fichiers, images).
 
 - capture de la sélection (Ctrl+C simulé sur Windows, presse-papier restauré),
   avec repli sur le contenu actuel du presse-papier
@@ -10,17 +10,20 @@
 - installation assistée d'Ollama proposée (chaque étape validée explicitement)
 - clé API : saisie en session, avec option d'enregistrement setx (Windows)
 - raccourci global Ctrl+Alt+M (état affiché au démarrage : actif ou erreur)
-- bouton « Joindre un fichier » : txt, md, docx (pdf à venir), texte injecté
-  dans la discussion ; clic droit sur un fichier dans l'Explorateur = pareil
+- bouton « Joindre un fichier » : txt, md, pdf (pypdf), docx, py, json, csv,
+  log, texte injecté dans la discussion ; clic droit sur un fichier dans
+  l'Explorateur = pareil
+- images : fichier joint ou presse-papier (« Coller une image »), analyse
+  LOCALE via le modèle vision Ollama (jamais envoyées en ligne)
 - gestion de la conversation : « 🧹 Nouvelle conversation » (efface tout) et
   « ↩️ Retirer le dernier échange » (le modèle oublie la dernière question)
 
-Hors périmètre POC (à ajuster plus tard) : choix d'agent, prompts contextuels
-par application, injection dans la sélection, lecture des pdf et images,
+Hors périmètre V1 (à ajuster plus tard) : choix d'agent, prompts contextuels
+par application, injection dans la sélection, OCR des pdf scannés,
 plusieurs conversations conservées.
 
-Usage : MistralDePoche-POC.exe [--text "..."] [--no-capture] [--install-menu]
-        MistralDePoche-POC.exe chemin/vers/fichier.txt
+Usage : MistralDePoche.exe [--text "..."] [--no-capture] [--install-menu]
+        MistralDePoche.exe chemin/vers/fichier.txt
 """
 
 import argparse
@@ -40,6 +43,9 @@ from mistraldepoche import ollama_setup
 from mistraldepoche.backends import chat
 from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
 from mistraldepoche.config import load_config, mistral_api_key, resolve_backend
+
+# Version affichée dans le titre de la fenêtre (V1.1 = lecture riche).
+APP_VERSION = "1.1"
 
 SYSTEM_PROMPT = (
     "Tu es Mistral, un assistant utile, direct et bienveillant. "
@@ -66,7 +72,7 @@ MIN_HEIGHT = 480
 
 
 def poc_model(config: dict, backend: str) -> str:
-    """Modèle utilisé par le POC selon le backend effectif."""
+    """Modèle utilisé selon le backend effectif."""
     if backend == "ollama":
         return config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
     return MODEL_CLOUD
@@ -425,7 +431,7 @@ def start_global_hotkey(app):
 def _error_log_path() -> Path:
     if getattr(sys, "frozen", False):
         try:
-            path = Path(sys.executable).with_name("MistralDePoche-POC.error.log")
+            path = Path(sys.executable).with_name("MistralDePoche.error.log")
             with open(path, "a", encoding="utf-8"):
                 pass
             return path
@@ -433,7 +439,7 @@ def _error_log_path() -> Path:
             pass
     import tempfile
 
-    return Path(tempfile.gettempdir()) / "MistralDePoche-POC.error.log"
+    return Path(tempfile.gettempdir()) / "MistralDePoche.error.log"
 
 
 def log_exception(exc_type, exc, tb) -> None:
@@ -455,7 +461,7 @@ def log_exception(exc_type, exc, tb) -> None:
     if getattr(sys, "frozen", False):
         try:
             messagebox.showerror(
-                "MistralDePoche-POC",
+                "MistralDePoche",
                 f"Erreur : {exc}\n\nTraceback enregistrée dans :\n{path or '(indisponible)'}",
             )
         except Exception:
@@ -562,7 +568,7 @@ class ChatPoc(tk.Tk):
         log_exception(exc, val, tb)
 
     def _build_ui(self):
-        self.title("MistralDePoche — POC")
+        self.title(f"MistralDePoche V{APP_VERSION}")
         self.configure(bg=BG)
         self.attributes("-topmost", True)
 
@@ -745,7 +751,7 @@ class ChatPoc(tk.Tk):
         threading.Thread(target=self._status_check, daemon=True).start()
 
     def _ask_yesno(self, text: str) -> bool:
-        """Question modale toujours visible : la fenêtre POC est topmost et
+        """Question modale toujours visible : la fenêtre est topmost et
         les boîtes de dialogue Tk s'afficheraient derrière ; on retire topmost
         le temps de la question, puis on le rétablit."""
         self.attributes("-topmost", False)
@@ -794,7 +800,7 @@ class ChatPoc(tk.Tk):
                                 log(f"  Téléchargement : {min(100, tenth * 10)} %")
                                 last_tenth = tenth
             log("Installation d'Ollama (sa fenêtre peut s'afficher par-dessus, suivez sa progression)...")
-            # La fenêtre POC est topmost : elle masquerait l'installateur.
+            # La fenêtre est topmost : elle masquerait l'installateur.
             # On retire topmost le temps de l'installation, puis on le rétablit.
             self.after(0, lambda: self.attributes("-topmost", False))
             try:
@@ -1162,7 +1168,7 @@ class ChatPoc(tk.Tk):
 def main() -> int:
     _install_error_logging()
     parser = argparse.ArgumentParser(
-        description="MistralDePoche (POC) : discute avec Mistral du texte sélectionné."
+        description="MistralDePoche : discute avec Mistral du texte sélectionné."
     )
     parser.add_argument(
         "--text", default=None,

@@ -1,4 +1,4 @@
-name: Build POC exe
+name: Build MistralDePoche exe
 
 on:
   push:
@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 jobs:
-  build-poc:
+  build-app:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -26,17 +26,17 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
 
-      - name: Build MistralDePoche-POC.exe (fenêtré)
+      - name: Build MistralDePoche.exe (fenêtré)
         run: pyinstaller poc.spec --distpath dist --workpath build --clean
 
-      - name: Build MistralDePoche-POC-console.exe (console, pour lire la traceback dans un terminal)
-        run: pyinstaller --onefile --console --name MistralDePoche-POC-console --distpath dist --workpath build-console --clean poc.py
+      - name: Build MistralDePoche-console.exe (console, pour lire la traceback dans un terminal)
+        run: pyinstaller --onefile --console --name MistralDePoche-console --distpath dist --workpath build-console --clean poc.py
 
       - name: Upload exe artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: MistralDePoche-POC
+          name: MistralDePoche
           path: |
-            dist/MistralDePoche-POC.exe
-            dist/MistralDePoche-POC-console.exe
+            dist/MistralDePoche.exe
+            dist/MistralDePoche-console.exe
           retention-days: 30
