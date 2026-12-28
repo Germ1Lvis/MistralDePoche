@@ -43,7 +43,16 @@ from mistraldepoche.config import load_config, mistral_api_key, resolve_backend
 
 SYSTEM_PROMPT = (
     "Tu es Mistral, un assistant utile, direct et bienveillant. "
-    "Réponds en français par défaut, sauf si l'utilisateur écrit dans une autre langue."
+    "Réponds en français par défaut, sauf si l'utilisateur écrit dans une autre "
+    "langue ou demande explicitement une réponse dans une autre langue "
+    "(par exemple pour une traduction : réponds dans la langue cible demandée)."
+)
+
+SYSTEM_PROMPT_VISION = (
+    "Tu analyses des images pour l'utilisateur, en local sur sa machine. "
+    "Réponds en français (sauf si l'utilisateur écrit dans une autre langue). "
+    "Sois factuel et concis : décris ce que tu vois et signale ce que tu ne "
+    "sais pas lire ou identifier."
 )
 
 MODEL_CLOUD = "mistral-small-latest"
@@ -66,6 +75,24 @@ def poc_model(config: dict, backend: str) -> str:
 def poc_vision_model(config: dict) -> str:
     """Modèle vision local (analyse d'images), via Ollama uniquement."""
     return config.get("ollama_vision_model_default", "moondream")
+
+
+def build_vision_messages(user_text: str, images: list = None) -> list:
+    """Messages pour une demande d'analyse d'image (modèle vision local).
+
+    moondream est très petit (1,8 Md de paramètres, 2K de contexte) :
+    PAS d'historique, une consigne courte et explicite, l'image attachée
+    au message user. La consigne de langue en tête de question aide
+    franchement, mais un si petit modèle reste parfois en anglais :
+    limite assumée (ADR-2), le remède fiable serait un modèle vision plus
+    gros, impossible avec 8 Go de RAM.
+    """
+    messages = [{"role": "system", "content": SYSTEM_PROMPT_VISION}]
+    user_message = {"role": "user", "content": "Réponds en français.\n" + user_text}
+    if images:
+        user_message["images"] = list(images)
+    messages.append(user_message)
+    return messages
 
 
 def build_messages(
@@ -875,7 +902,9 @@ class ChatPoc(tk.Tk):
         self._refresh_images_label()
         self._append(
             f"🖼️ Image jointe : {name} — elle sera analysée en LOCAL "
-            f"avec le prochain message (jamais envoyée en ligne).\n\n",
+            f"avec le prochain message (jamais envoyée en ligne). "
+            "L'analyse est indépendante de l'historique de la discussion "
+            "(modèle vision très petit).\n\n",
             "meta",
         )
 
@@ -997,7 +1026,13 @@ class ChatPoc(tk.Tk):
         else:
             backend = self.backend
             model = poc_model(self.config, self.backend)
-        messages = build_messages(self.selected_text, self.history, user_text, images)
+        if images:
+            # Modèle vision minuscule (2K de contexte) : pas d'historique,
+            # consigne française explicite (retour terrain : moondream
+            # répondait en anglais).
+            messages = build_vision_messages(user_text, images)
+        else:
+            messages = build_messages(self.selected_text, self.history, user_text)
         self.history.append({"role": "user", "content": user_text})
         self._append("✨ ", "assistant")
         self._append_thinking()

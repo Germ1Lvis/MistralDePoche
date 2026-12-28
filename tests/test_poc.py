@@ -543,3 +543,27 @@ def test_poc_vision_model_default():
     assert poc.poc_vision_model({}) == "moondream"
     config = {"ollama_vision_model_default": "llava:7b"}
     assert poc.poc_vision_model(config) == "llava:7b"
+
+
+def test_system_prompt_translation_rule():
+    """Retour terrain : les demandes de traduction fr-en et en-fr doivent
+    pouvoir repondre dans la langue cible, pas forcement en francais."""
+    assert "traduction" in poc.SYSTEM_PROMPT, (
+        "le prompt system doit exempter les traductions de la regle francais"
+    )
+
+
+def test_build_vision_messages_french_and_compact():
+    """Retour terrain : moondream repondait en anglais. La demande vision
+    doit emporter une consigne de langue explicite, sans historique."""
+    messages = poc.build_vision_messages("Que vois-tu ?", ["abc123"])
+    assert [m["role"] for m in messages] == ["system", "user"], (
+        "une demande vision n'envoie pas d'historique (contexte 2K de moondream)"
+    )
+    assert messages[-1]["images"] == ["abc123"]
+    assert "français" in messages[-1]["content"], (
+        "la consigne de langue doit accompagner la question"
+    )
+    assert "Que vois-tu ?" in messages[-1]["content"]
+    messages = poc.build_vision_messages("Describe this image")
+    assert "images" not in messages[-1]
