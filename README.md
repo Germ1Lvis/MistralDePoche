@@ -1,10 +1,13 @@
 # MistralDePoche
 
-Client Mistral portable en Python pour Windows : discute avec Mistral (ou tes agents personnalisés) **depuis n'importe quelle application**, via le menu contextuel (clic droit).
+Client Mistral portable en Python pour Windows : discute avec Mistral (ou tes agents personnalisés) **depuis n'importe quelle application**, via le raccourci global Ctrl+Alt+M ou en joignant un fichier.
 
 ## ✨ Fonctionnalités
 
-- **Menu contextuel Windows** : sélectionne du texte (navigateur, Word, PowerPoint, CATIA, n'importe quoi) → clic droit → « Discuter avec Mistral »
+- **Raccourci global Ctrl+Alt+M** : sélectionne du texte (navigateur, Word, PowerPoint, CATIA, n'importe quoi) → Ctrl+Alt+M → la fenêtre s'ouvre avec le texte en contexte. C'est **le** mécanisme pour le texte sélectionné ; son état (actif ou erreur) est affiché au démarrage.
+- **Menu contextuel de l'Explorateur** : clic droit sur un **fichier** (.txt, .md, .docx...) → « Discuter avec Mistral » → le contenu du fichier est chargé en contexte. Limite Windows : cette entrée n'apparaît que sur les fichiers de l'Explorateur, jamais sur du texte sélectionné dans une application.
+- **Bouton « 📂 Joindre un fichier »** : txt, md, docx (pdf à venir), texte injecté dans la discussion.
+- **Gestion de la conversation** : « 🧹 Nouvelle conversation » efface tout (historique, contexte, affichage) ; « ↩️ Retirer le dernier échange » fait oublier au modèle la dernière question et sa réponse.
 - **Fenêtre de chat flottante** : une petite fenêtre toujours au-dessus qui s'ouvre avec le texte sélectionné en contexte
 - **Choix de l'agent** : menu déroulant pour choisir entre Mistral base ou tes agents personnalisés (prompts système définis dans `agents/`)
 - **Cloud ou local** :
@@ -56,7 +59,7 @@ Chaque agent est un fichier JSON dans `agents/`. Réutilise les prompts système
   "description": "Expert en rédaction professionnelle",
   "system_prompt": "Tu es un expert en rédaction professionnelle...",
   "model_cloud": "mistral-small-latest",
-  "model_local": "mistral:7b",
+  "model_local": "gemma3:1b",
   "temperature": 0.3
 }
 ```
@@ -68,7 +71,7 @@ Le dossier `agents/` livré contient des exemples : `mistral_base.json`, `redact
 | | API Mistral (cloud) | Ollama (local) |
 |---|---|---|
 | Accès aux agents | Réutilise tes prompts système (pas de duplication de compte, juste le prompt) | Duplication locale nécessaire |
-| Performance | Meilleure | Dépend du GPU (Mistral 7B : ~8 Go RAM / 4 Go VRAM ; Mixtral 8x7B : ~24 Go RAM) |
+| Performance | Meilleure | Dépend du modèle ( défaut gemma3:1b : ~1,5 Go RAM ; Mistral 7B : ~8 Go RAM ; Mixtral 8x7B : ~24 Go RAM) |
 | Coût | Crédits gratuits puis payant | Gratuit |
 | Confidentialité | Données envoyées à Mistral | 100 % local |
 | Hors-ligne | Non | Oui |
@@ -81,7 +84,7 @@ Configuration (`config.json`, créé au premier lancement) :
   "mistral_api_key_env": "MISTRAL_API_KEY",
   "mistral_base_url": "https://api.mistral.ai/v1",
   "ollama_base_url": "http://localhost:11434",
-  "ollama_model_default": "mistral:7b",
+  "ollama_model_default": "gemma3:1b",
   "default_agent": "mistral_base"
 }
 ```
@@ -89,7 +92,7 @@ Configuration (`config.json`, créé au premier lancement) :
 - `"backend": "auto"` → cloud si clé API présente, sinon local Ollama
 - `"backend": "mistral"` / `"backend": "ollama"` → force le mode
 
-Pour le local : [installe Ollama](https://ollama.com) puis `ollama pull mistral:7b`.
+Pour le local : [installe Ollama](https://ollama.com) puis `ollama pull gemma3:1b`. Le défaut `gemma3:1b` ( environ 0,8 Go, environ 1,5 Go en RAM ) est choisi pour tenir sur un PC modeste ( 8 Go de RAM, navigateur ouvert ) tout en restant bon en français. Avec 16 Go de RAM ou plus, `mistral:7b` ( environ 4,5 Go ) offre une meilleure qualité : changer `ollama_model_default` dans `config.json` puis `ollama pull mistral:7b`.
 
 ## 📁 Structure
 
@@ -100,13 +103,16 @@ MistralDePoche/
 │   ├── config.py        # Chargement/sauvegarde de la config
 │   ├── agents.py        # Chargement des agents depuis agents/*.json
 │   ├── backends.py      # Backends Mistral API + Ollama (streaming, thread-safe)
+│   ├── ollama_setup.py  # Installation assistée d'Ollama (validation explicite)
 │   ├── capture.py       # Capture du texte sélectionné (Windows) + détection app active
 │   └── app.py           # Fenêtre de chat Tkinter
 ├── agents/              # Définitions d'agents (JSON)
 ├── tests/
 │   ├── test_config.py
 │   ├── test_agents.py
-│   └── test_backends.py
+│   ├── test_backends.py
+│   ├── test_poc.py
+│   └── test_ollama_setup.py
 ├── context_menu.py      # Installation/retrait du menu contextuel Windows
 ├── main.py              # Point d'entrée
 ├── requirements.txt
@@ -122,9 +128,30 @@ pytest
 
 > Les tests se lancent aussi sous Linux (les parties Windows sont skippées/mockées).
 
+## 📦 POC exécutable (exe Windows)
+
+Un POC autonome avec uniquement les micro-fonctions de base — capture de la sélection, fenêtre de chat toujours au-dessus, streaming API Mistral / Ollama local, bouton « Copier la réponse » — est buildable en un seul `.exe` (`poc.py` + `poc.spec`) :
+
+- **Via GitHub Actions** : onglet *Actions* → workflow **Build POC exe** → *Run workflow* (branche de ton choix), puis télécharger l'artefact `MistralDePoche-POC` qui contient `MistralDePoche-POC.exe`.
+- **En local sur Windows** :
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+pyinstaller poc.spec --distpath dist --workpath build --clean
+# -> dist\MistralDePoche-POC.exe
+```
+
+Lancement : `MistralDePoche-POC.exe` (capture la sélection courante, ou à défaut le contenu actuel du presse-papier), `MistralDePoche-POC.exe --text "..."` / `--no-capture`, ou `MistralDePoche-POC.exe chemin/vers/fichier.txt` (charge le texte du fichier en contexte).
+
+Au démarrage, une ligne d'état indique le backend effectif (API Mistral avec/sans clé, ou Ollama local détecté/indisponible), si l'entrée de menu contextuel est installée, et si le raccourci global **Ctrl+Alt+M** est actif (sinon l'erreur est affichée) ; si aucune source n'est utilisable, une ligne d'aide indique quoi faire (définir MISTRAL_API_KEY ou installer Ollama), et les erreurs réseau sont affichées dans la discussion. Pour installer l'entrée « Discuter avec Mistral » du clic droit pointant vers l'exe : bouton **« Installer dans le menu contextuel »** dans la fenêtre du POC, ou `MistralDePoche-POC.exe --install-menu` (HKCU, sans droits admin ; boîte de confirmation affichée). L'exe reçoit le fichier cliqué-droit via `%1` : le contenu du fichier (.txt, .md, .docx) est lu et chargé en contexte. Attention : une entrée `HKCU\...\*\shell` n'apparaît que sur les **fichiers** dans l'Explorateur (redémarrer l'Explorateur après l'installation), pas sur les sélections de texte à l'intérieur des applications — pour le texte sélectionné, c'est **Ctrl+Alt+M**.
+
+Si Ollama n'est ni détecté ni installé, un bouton **« Installer Ollama... »** apparaît dans la fenêtre : l'installation assistée télécharge l'installateur officiel (ollama.com), l'installe silencieusement, démarre le serveur si besoin, puis propose le téléchargement du modèle ( défaut gemma3:1b, environ 0,8 Go ). Chaque étape demande une **validation explicite** : rien ne se télécharge ni ne s'installe sans clic. Pendant l'installation, la fenêtre de l'installateur s'affiche par-dessus (la fenêtre du POC cède temporairement son premier plan). Si Ollama est détecté mais que le modèle n'est pas encore téléchargé, un bouton **« Télécharger le modèle... »** apparaît, et le premier envoi échoué (modèle introuvable) propose aussi le téléchargement.
+
+Depuis n'importe quelle application, le raccourci global **Ctrl+Alt+M** capture la sélection courante et met la fenêtre au premier plan avec le texte en contexte (`--no-hotkey` pour le désactiver). Le bouton **« 📂 Joindre un fichier »** charge le texte d'un fichier (txt, md, py, json, csv, log, docx ; pdf à venir ; les fichiers plus longs que 60 000 caractères sont tronqués) ; le contenu joint est fusionné dans le message système de la requête (l'API Mistral ne tient pas compte d'un second message système séparé). Les boutons **« 🧹 Nouvelle conversation »** (efface historique, contexte et affichage) et **« ↩️ Retirer le dernier échange »** (le modèle oublie la dernière question et sa réponse, le texte reste à l'écran) gèrent le contexte de discussion. On peut aussi lancer `MistralDePoche-POC.exe chemin/vers/fichier.txt` directement. Si aucune clé API n'est définie, un champ permet de la saisir pour la session uniquement (jamais enregistrée dans un fichier) ; cocher **« Enregistrer pour les prochains lancements »** l'écrit via `setx` dans l'environnement utilisateur Windows (registre HKCU) pour la retrouver aux lancements suivants. La fenêtre est dimensionnée à son contenu requis : les boutons Envoyer, Copier la réponse et Appliquer restent visibles à la taille de base, quel que soit le DPI de Windows. En cas de crash de l'exe fenêtré, la traceback est écrite dans `MistralDePoche-POC.error.log` (à côté de l'exe, repli `%TEMP%`) et affichée dans une boîte de dialogue — y compris pour les exceptions des callbacks Tk. L'artefact contient aussi `MistralDePoche-POC-console.exe` (build console) : lancé depuis un terminal (`cmd`), il affiche la traceback directement.
+
 ## ⚠️ Sécurité
 
-- La clé API n'est **jamais stockée dans un fichier** : lue depuis `MISTRAL_API_KEY` (variable d'environnement)
+- La clé API n'est **jamais stockée dans un fichier** : lue depuis `MISTRAL_API_KEY` (variable d'environnement), ou saisie en session (l'option setx, explicite et signalée, reste le seul écrit possible)
 - Le mode local Ollama n'écoute que sur `localhost`
 
 ## 🗺️ Idées suivantes
@@ -132,3 +159,4 @@ pytest
 - [ ] Extension navigateur pour capturer la sélection sans passer par le presse-papier
 - [ ] Injection directe de la réponse dans Word (via `pywin32`)
 - [ ] Icône dans la barre des tâches avec historique des discussions
+- [ ] Local par défaut : appels cloud uniquement sur proposition avec validation explicite (cadrage en cours)

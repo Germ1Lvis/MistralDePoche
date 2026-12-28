@@ -103,6 +103,13 @@ def get_selected_text() -> str:
     return selected
 
 
+def clipboard_text() -> str:
+    """Texte actuellement dans le presse-papier, sans simuler de copie."""
+    if IS_WINDOWS:
+        return _windows_get_clipboard()
+    return _pyperclip_paste()
+
+
 def active_window_process_name() -> str:
     """Nom du processus de la fenêtre foreground (Windows), sinon ''."""
     if not IS_WINDOWS:

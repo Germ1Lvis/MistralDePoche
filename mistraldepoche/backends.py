@@ -20,7 +20,10 @@ class BackendError(RuntimeError):
 
 
 def _post_stream(url: str, headers: dict, payload: dict, timeout: Timeout = None):
-    response = requests.post(url, headers=headers, json=payload, stream=True, timeout=timeout)
+    try:
+        response = requests.post(url, headers=headers, json=payload, stream=True, timeout=timeout)
+    except requests.RequestException as exc:
+        raise BackendError(f"Connexion impossible vers {url} : {exc}") from exc
     if response.status_code != 200:
         raise BackendError(
             f"{url} a répondu {response.status_code} : {response.text[:500]}"

@@ -1,0 +1,978 @@
+"""POC exécutable MistralDePoche : micro-fonctions de base uniquement.
+
+- capture de la sélection (Ctrl+C simulé sur Windows, presse-papier restauré),
+  avec repli sur le contenu actuel du presse-papier
+- fenêtre de chat Tkinter toujours au-dessus, dimensionnée au contenu requis
+  (boutons Envoyer / Copier la réponse / Appliquer visibles à la taille de base)
+- streaming vers l'API Mistral (MISTRAL_API_KEY) ou Ollama local en repli ;
+  toute erreur (réseau comprise) est affichée dans la discussion
+- bouton « Copier la réponse »
+- installation assistée d'Ollama proposée (chaque étape validée explicitement)
+- clé API : saisie en session, avec option d'enregistrement setx (Windows)
+- raccourci global Ctrl+Alt+M (état affiché au démarrage : actif ou erreur)
+- bouton « Joindre un fichier » : txt, md, docx (pdf à venir), texte injecté
+  dans la discussion ; clic droit sur un fichier dans l'Explorateur = pareil
+- gestion de la conversation : « 🧹 Nouvelle conversation » (efface tout) et
+  « ↩️ Retirer le dernier échange » (le modèle oublie la dernière question)
+
+Hors périmètre POC (à ajuster plus tard) : choix d'agent, prompts contextuels
+par application, injection dans la sélection, lecture des pdf et images,
+plusieurs conversations conservées.
+
+Usage : MistralDePoche-POC.exe [--text "..."] [--no-capture] [--install-menu]
+        MistralDePoche-POC.exe chemin/vers/fichier.txt
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, scrolledtext
+
+import requests
+
+from context_menu import COMMAND_KEY, MENU_KEY, MENU_LABEL
+from mistraldepoche import ollama_setup
+from mistraldepoche.backends import chat
+from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
+from mistraldepoche.config import load_config, mistral_api_key, resolve_backend
+
+SYSTEM_PROMPT = (
+    "Tu es Mistral, un assistant utile, direct et bienveillant. "
+    "Réponds en français par défaut, sauf si l'utilisateur écrit dans une autre langue."
+)
+
+MODEL_CLOUD = "mistral-small-latest"
+
+BG = "#f4f0fa"
+ACCENT = "#fb5607"
+BG_DARK = "#e6e0ef"
+
+MIN_WIDTH = 620
+MIN_HEIGHT = 480
+
+
+def poc_model(config: dict, backend: str) -> str:
+    """Modèle utilisé par le POC selon le backend effectif."""
+    if backend == "ollama":
+        return config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+    return MODEL_CLOUD
+
+
+def build_messages(selected_text: str, history: list, user_text: str) -> list:
+    """Construit la liste de messages envoyée au backend.
+
+    Important : le contexte (sélection ou fichier joint) est FUSIONNÉ dans
+    le message system principal. L'API Mistral n'honore pas un deuxième
+    message "system" séparé : le contexte serait silencieusement perdu et
+    le modèle répondrait comme s'il n'avait rien reçu (retour terrain n°7).
+    """
+    system = SYSTEM_PROMPT
+    if selected_text:
+        system += (
+            "\n\nTexte joint par l'utilisateur (contexte de la discussion) :\n"
+            f'"""\n{selected_text}\n"""'
+        )
+    messages = [{"role": "system", "content": system}]
+    messages.extend(history)
+    messages.append({"role": "user", "content": user_text})
+    return messages
+
+
+def backend_hint(backend: str, config: dict, reachable: bool = True) -> str:
+    """Aide affichée quand aucune source Mistral n'est utilisable."""
+    if backend == "mistral":
+        if not mistral_api_key(config):
+            return "Aucune clé API : définissez la variable d'environnement MISTRAL_API_KEY."
+        return ""
+    if not reachable:
+        return (
+            "Ollama indisponible : installez-le (bouton « Installer Ollama... » ou ollama.com) "
+            "ou définissez MISTRAL_API_KEY."
+        )
+    return ""
+
+
+def is_model_missing_error(error_text: str, backend: str) -> bool:
+    """Vrai si l'erreur indique un modèle Ollama absent (404 « model not found »).
+
+    Sert à proposer le téléchargement du modèle quand Ollama tourne mais
+    que le modèle par défaut n'a jamais été téléchargé.
+    """
+    return backend == "ollama" and "not found" in error_text
+
+
+def apply_api_key(config: dict, key: str) -> str:
+    """Enregistre la clé dans l'environnement du processus (jamais dans un fichier).
+
+    Retourne le backend effectif après application.
+    """
+    env_name = config.get("mistral_api_key_env", "MISTRAL_API_KEY")
+    if key:
+        os.environ[env_name] = key
+    return resolve_backend(config)
+
+
+def compute_window_size(req_width: int, req_height: int, screen_w: int, screen_h: int):
+    """Taille et position de la fenêtre : assez grande pour tout le contenu requis.
+
+    Corrige la fenêtre fixe 560x560 qui coupait les boutons du bas (Envoyer,
+    Copier la réponse, Appliquer) selon le contenu et le DPI Windows.
+    """
+    width = min(max(req_width + 20, MIN_WIDTH), max(MIN_WIDTH, screen_w - 80))
+    height = min(max(req_height + 20, MIN_HEIGHT), max(MIN_HEIGHT, screen_h - 120))
+    x = max(0, (screen_w - width) // 2)
+    y = max(0, (screen_h - height) // 3)
+    return width, height, x, y
+
+
+def build_setx_command(env_name: str, key: str) -> list:
+    """Commande setx : enregistre la clé dans l'environnement utilisateur Windows."""
+    return ["setx", env_name, key]
+
+
+def save_api_key_persistent(env_name: str, key: str) -> bool:
+    """Enregistre la clé via setx (registre utilisateur) ; False hors Windows ou en échec."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        proc = subprocess.run(build_setx_command(env_name, key), capture_output=True, text=True)
+    except OSError:
+        return False
+    return proc.returncode == 0
+
+
+VK_CONTROL = 0x11
+VK_MENU = 0x12
+VK_M = 0x4D
+WM_KEYDOWN = 0x0100
+WH_KEYBOARD_LL = 13
+
+
+def read_file_text(path: str, max_chars: int = 60000) -> tuple:
+    """Lit le texte d'un fichier joint (txt, md, docx...). Retourne (texte, erreur).
+
+    L'erreur vaut '' quand tout va bien. docx est lu sans dépendance via
+    zipfile (word/document.xml). Les fichiers plus longs que max_chars sont
+    tronqués : le modèle ne reçoit que le début.
+    """
+    p = Path(path)
+    if not p.is_file():
+        return "", f"fichier introuvable : {path}"
+    suffix = p.suffix.lower()
+    try:
+        if suffix == ".docx":
+            import re
+            import zipfile
+
+            with zipfile.ZipFile(p) as archive:
+                xml = archive.read("word/document.xml").decode("utf-8", errors="replace")
+            xml = re.sub(r"</w:p>", "\n", xml)
+            text = re.sub(r"<[^>]+>", "", xml)
+            text = (
+                text.replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", '"')
+                .replace("&apos;", "'")
+            )
+        elif suffix in {".txt", ".md", ".py", ".json", ".csv", ".log", ""}:
+            raw = p.read_bytes()
+            text = ""
+            for encoding in ("utf-8-sig", "utf-8", "latin-1"):
+                try:
+                    text = raw.decode(encoding)
+                    break
+                except UnicodeDecodeError:
+                    continue
+        else:
+            return "", f"type non lu pour l'instant : {suffix} (txt, md, docx ; pdf à venir)"
+    except Exception as exc:
+        return "", f"lecture impossible : {exc}"
+    text = text.strip()
+    if not text:
+        return "", "le fichier ne contient pas de texte lisible"
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n... (fichier tronqué)"
+    return text, ""
+
+
+def start_global_hotkey(app):
+    """Raccourci global Ctrl+Alt+M (Windows, hook clavier bas niveau via ctypes).
+
+    Le hook vit dans un thread dédié avec sa propre boucle de messages
+    Windows : c'est la condition pour que Windows livre les événements du
+    hook, indépendamment de la boucle Tk. Le callback appelle app.on_hotkey
+    via app.after(). Retourne l'état à garder en vie (avec la clé
+    "installed"), ou None hors Windows.
+    """
+    if not IS_WINDOWS:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    # ULONG_PTR n'existe pas dans ctypes.wintypes (Python 3.12) :
+    # c_size_t fait la taille d'un pointeur (32/64 bits), c'est l'équivalent
+    # officiel recommandé par la doc ctypes (retour terrain n°7).
+    ULONG_PTR = ctypes.c_size_t
+
+    class KBDLLHOOKSTRUCT(ctypes.Structure):
+        _fields_ = [
+            ("vkCode", wintypes.DWORD),
+            ("scanCode", wintypes.DWORD),
+            ("flags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ULONG_PTR),
+        ]
+
+    user32 = ctypes.windll.user32
+    state = {"hook": None, "proc": None, "installed": False, "error": ""}
+
+    def callback(code, wParam, lParam):
+        try:
+            if code == 0 and wParam == WM_KEYDOWN:
+                kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                ctrl = user32.GetAsyncKeyState(VK_CONTROL) & 0x8000
+                alt = user32.GetAsyncKeyState(VK_MENU) & 0x8000
+                if kb.vkCode == VK_M and ctrl and alt:
+                    app.after(0, app.on_hotkey)
+        except Exception:
+            pass
+        return user32.CallNextHookEx(state["hook"], code, wParam, lParam)
+
+    state["proc"] = ctypes.WINFUNCTYPE(
+        ctypes.c_long, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
+    )(callback)
+
+    def runner():
+        try:
+            hmod = ctypes.windll.kernel32.GetModuleHandleW(None)
+            state["hook"] = user32.SetWindowsHookExW(WH_KEYBOARD_LL, state["proc"], hmod, 0)
+        except Exception as exc:
+            state["error"] = str(exc)
+            return
+        if not state["hook"]:
+            state["error"] = "SetWindowsHookExW a échoué (hook refusé par Windows)"
+            return
+        state["installed"] = True
+        msg = wintypes.MSG()
+        # Boucle de messages : tant qu'elle vit, le hook reçoit les touches.
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+    thread = threading.Thread(target=runner, daemon=True, name="hotkey-hook")
+    thread.start()
+    return state
+
+
+def _error_log_path() -> Path:
+    if getattr(sys, "frozen", False):
+        try:
+            path = Path(sys.executable).with_name("MistralDePoche-POC.error.log")
+            with open(path, "a", encoding="utf-8"):
+                pass
+            return path
+        except OSError:
+            pass
+    import tempfile
+
+    return Path(tempfile.gettempdir()) / "MistralDePoche-POC.error.log"
+
+
+def log_exception(exc_type, exc, tb) -> None:
+    """Écrit la traceback dans le fichier log et tente une boîte de dialogue.
+
+    Appelé par sys.excepthook, threading.excepthook ET report_callback_exception
+    (les exceptions des callbacks Tk ne passent pas par sys.excepthook).
+    """
+    import traceback
+
+    path = None
+    try:
+        path = _error_log_path()
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("".join(traceback.format_exception(exc_type, exc, tb)))
+            f.write("\n")
+    except OSError:
+        pass
+    if getattr(sys, "frozen", False):
+        try:
+            messagebox.showerror(
+                "MistralDePoche-POC",
+                f"Erreur : {exc}\n\nTraceback enregistrée dans :\n{path or '(indisponible)'}",
+            )
+        except Exception:
+            pass
+
+
+def _install_error_logging() -> None:
+    """En exe fenêtré les tracebacks sont perdues : log fichier + boîte de dialogue."""
+    sys.excepthook = log_exception
+
+    def thread_hook(args):
+        log_exception(args.exc_type, args.exc_value, args.exc_traceback)
+
+    threading.excepthook = thread_hook
+
+
+def expected_menu_command() -> str:
+    """Commande attendue dans le registre pour le menu contextuel.
+
+    En exe gelé : l'exe reçoit le chemin du fichier cliqué-droit via %1
+    (l'Explorateur remplace %1 par le fichier). Le menu contextuel Windows
+    n'apparaît que sur les FICHIERS de l'Explorateur, pas sur le texte
+    sélectionné dans les applications (limite Windows : le texte sélectionné
+    passe par le raccourci Ctrl+Alt+M).
+    """
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" "%1"'
+    return f'"{sys.executable}" "{Path(__file__).resolve()}" "%1"'
+
+
+def installed_menu_command() -> str:
+    """Commande enregistrée dans HKCU pour le menu contextuel ('' si absent)."""
+    if not IS_WINDOWS:
+        return ""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, COMMAND_KEY) as key:
+            return winreg.QueryValueEx(key, "")[0]
+    except OSError:
+        return ""
+
+
+def install_context_menu() -> int:
+    """Installe l'entrée « Discuter avec Mistral » (HKCU, sans admin) vers cet exécutable."""
+    if not IS_WINDOWS:
+        print("Installation du menu contextuel : réservé à Windows.")
+        return 1
+    import winreg
+
+    command = expected_menu_command()
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, MENU_KEY) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, MENU_LABEL)
+        winreg.SetValueEx(key, "Icon", 0, winreg.REG_SZ, r"shell32.dll,-15")
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, COMMAND_KEY) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, command)
+    print(f"Entrée « {MENU_LABEL} » installée : {command}")
+    return 0
+
+
+class ChatPoc(tk.Tk):
+    """Fenêtre de chat minimale : contexte, discussion, copier la réponse."""
+
+    def __init__(self, selected_text: str = "", use_hotkey: bool = True):
+        super().__init__()
+        self.withdraw()
+        self.selected_text = selected_text
+        self.config = load_config()
+        self.backend = resolve_backend(self.config)
+        self.history: list = []
+        self._build_ui()
+        self._center_and_show()
+        threading.Thread(target=self._status_check, daemon=True).start()
+        self._hotkey = None
+        if use_hotkey:
+            self.after(500, self._start_hotkey)
+
+    def _start_hotkey(self):
+        try:
+            self._hotkey = start_global_hotkey(self)
+        except Exception as exc:
+            self._hotkey = None
+            self._append(f"⚠ Raccourci Ctrl+Alt+M : échec au démarrage ({exc})\n", "error")
+
+        def report():
+            installed = bool(self._hotkey and self._hotkey.get("installed"))
+            if installed:
+                self._append(
+                    "Raccourci global Ctrl+Alt+M actif ✔ "
+                    "(sélectionne du texte n'importe où, puis Ctrl+Alt+M)\n",
+                    "meta",
+                )
+            else:
+                error = (self._hotkey or {}).get("error", "")
+                detail = f" : {error}" if error else ""
+                self._append(
+                    f"⚠ Raccourci Ctrl+Alt+M NON actif{detail}\n", "error",
+                )
+
+        self.after(1500, report)
+
+    def report_callback_exception(self, exc, val, tb):
+        log_exception(exc, val, tb)
+
+    def _build_ui(self):
+        self.title("MistralDePoche — POC")
+        self.configure(bg=BG)
+        self.attributes("-topmost", True)
+
+        top = tk.Frame(self, bg=BG)
+        top.pack(fill="x", padx=12, pady=(10, 6))
+        self.backend_label = tk.Label(top, bg=BG, fg="#666")
+        self.backend_label.pack(side="right")
+        self._set_backend_label()
+        tk.Button(
+            top, text="📂 Joindre un fichier",
+            command=self._attach_file, relief="groove", cursor="hand2",
+        ).pack(side="left")
+        if IS_WINDOWS:
+            tk.Button(
+                top, text="Installer dans le menu contextuel",
+                command=self._install_menu, relief="groove", cursor="hand2",
+            ).pack(side="left", padx=(6, 0))
+        # Bouton d'installation assistée d'Ollama : affiché seulement si le
+        # diagnostic de démarrage ne détecte ni serveur ni installation.
+        self.install_ollama_btn = tk.Button(
+            top, text="Installer Ollama...",
+            command=self._offer_ollama_install, relief="groove", cursor="hand2",
+        )
+        # Bouton de téléchargement du modèle : affiché si Ollama est détecté
+        # mais que le modèle par défaut n'est pas encore téléchargé.
+        self.pull_model_btn = tk.Button(
+            top, text="Télécharger le modèle...",
+            command=self._ask_pull_model, relief="groove", cursor="hand2",
+        )
+
+        if not mistral_api_key(self.config):
+            self.key_frame = tk.Frame(self, bg=BG)
+            self.key_frame.pack(fill="x", padx=12, pady=(0, 4))
+            key_row = tk.Frame(self.key_frame, bg=BG)
+            key_row.pack(fill="x")
+            tk.Label(
+                key_row, bg=BG, fg="#666",
+                text="Clé API Mistral (session uniquement, non enregistrée) :",
+            ).pack(side="left")
+            self.key_entry = tk.Entry(key_row, show="*", width=24)
+            self.key_entry.pack(side="left", padx=(6, 6))
+            tk.Button(
+                key_row, text="Appliquer", command=self._apply_key,
+                relief="groove", cursor="hand2",
+            ).pack(side="left")
+            self.save_key_var = tk.BooleanVar(value=False)
+            tk.Checkbutton(
+                self.key_frame,
+                text="Enregistrer pour les prochains lancements (setx, registre utilisateur)",
+                variable=self.save_key_var, bg=BG, anchor="w",
+            ).pack(fill="x", anchor="w")
+
+        self.ctx_frame = tk.LabelFrame(self, text="Texte sélectionné", bg=BG, fg="#555")
+        self.ctx_text = scrolledtext.ScrolledText(self.ctx_frame, height=5, wrap="word", relief="flat")
+        self.ctx_text.pack(fill="x", padx=6, pady=4)
+        if self.selected_text:
+            self.ctx_frame.pack(fill="x", padx=12, pady=4)
+            self._set_context(self.selected_text)
+
+        chat_frame = tk.Frame(self, bg=BG)
+        chat_frame.pack(fill="both", expand=True, padx=12, pady=4)
+        self.conversation = scrolledtext.ScrolledText(
+            chat_frame, wrap="word", state="disabled", relief="flat", bg="white"
+        )
+        self.conversation.pack(fill="both", expand=True)
+        self.conversation.tag_configure("user", foreground="#7b2d8b", justify="right")
+        self.conversation.tag_configure("assistant", foreground="#222")
+        self.conversation.tag_configure("error", foreground="#c0392b")
+        self.conversation.tag_configure("meta", foreground="#999")
+
+        # Gestion de la conversation : effacer tout, ou retirer le dernier échange.
+        tools = tk.Frame(self, bg=BG)
+        tools.pack(fill="x", padx=12, pady=(0, 2))
+        tk.Button(
+            tools, text="🧹 Nouvelle conversation",
+            command=self._new_conversation, relief="groove", cursor="hand2",
+        ).pack(side="left")
+        tk.Button(
+            tools, text="↩️ Retirer le dernier échange",
+            command=self._forget_last, relief="groove", cursor="hand2",
+        ).pack(side="left", padx=(6, 0))
+
+        bottom = tk.Frame(self, bg=BG)
+        bottom.pack(fill="x", padx=12, pady=(2, 10))
+        self.entry = tk.Text(bottom, height=3, wrap="word", relief="solid", borderwidth=1)
+        self.entry.pack(side="left", fill="both", expand=True)
+        self.entry.bind("<Return>", self._on_enter)
+        send_btn = tk.Button(
+            bottom, text="Envoyer", command=self._send, bg=ACCENT, fg="white",
+            relief="flat", padx=14, cursor="hand2",
+        )
+        send_btn.pack(side="left", padx=(8, 0), fill="y")
+        copy_btn = tk.Button(
+            bottom, text="Copier la réponse", command=self._copy_last_reply,
+            relief="groove", cursor="hand2",
+        )
+        copy_btn.pack(side="left", padx=(8, 0), fill="y")
+        if self.selected_text:
+            self.entry.insert("1.0", context_prompt("other"))
+            self.entry.focus_set()
+
+    def _center_and_show(self):
+        self.update_idletasks()
+        width, height, x, y = compute_window_size(
+            self.winfo_reqwidth(), self.winfo_reqheight(),
+            self.winfo_screenwidth(), self.winfo_screenheight(),
+        )
+        self.geometry(f"{width}x{height}+{x}+{y}")
+        self.minsize(MIN_WIDTH, MIN_HEIGHT)
+        self.deiconify()
+
+    def _status_check(self):
+        try:
+            self._status_check_inner()
+        except Exception as exc:
+            # exc est supprime par Python a la fin du bloc except : on evalue
+            # le message tout de suite, la lambda ne doit pas capturer exc.
+            message = f"(diagnostic de démarrage en échec : {exc})\n"
+            self.after(0, lambda: self._append(message, "meta"))
+
+    def _status_check_inner(self):
+        lines = []
+        reachable = True
+        if self.backend == "mistral":
+            key = mistral_api_key(self.config)
+            state = "clé trouvée" if key else "clé ABSENTE (variable MISTRAL_API_KEY)"
+            lines.append(f"Backend : API Mistral — {state}.")
+        else:
+            base = self.config.get("ollama_base_url", "http://localhost:11434").rstrip("/")
+            model_names = []
+            try:
+                response = requests.get(f"{base}/api/tags", timeout=2)
+                reachable = response.status_code == 200
+                if reachable:
+                    model_names = [
+                        m.get("name", "") for m in (response.json().get("models") or [])
+                    ]
+            except (requests.RequestException, ValueError):
+                reachable = False
+            lines.append(
+                f"Backend : Ollama local — {'détecté' if reachable else 'NON détecté'} ({base})."
+            )
+            if not reachable and not ollama_setup.is_installed():
+                lines.append("Ollama n'est pas installé sur ce PC (bouton « Installer Ollama... »).")
+                self.after(0, lambda: self.install_ollama_btn.pack(side="left", padx=(6, 0)))
+            if reachable:
+                model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+                family = model.split(":")[0] + ":"
+                if not any(name == model or name.startswith(family) for name in model_names):
+                    lines.append(
+                        f"Modèle {model} pas encore téléchargé : Ollama ne peut pas "
+                        f"répondre (bouton « Télécharger le modèle... »)."
+                    )
+                    self.after(0, lambda: self.pull_model_btn.pack(side="left", padx=(6, 0)))
+        hint = backend_hint(self.backend, self.config, reachable)
+        if hint:
+            lines.append(hint)
+        if IS_WINDOWS and installed_menu_command() != expected_menu_command():
+            lines.append(
+                "Menu contextuel : non installé (ou mauvais chemin) — bouton "
+                "« Installer dans le menu contextuel ». NB : il n'apparaît que sur "
+                "les fichiers de l'Explorateur ; le texte sélectionné passe par Ctrl+Alt+M."
+            )
+        for line in lines:
+            self.after(0, lambda text=line: self._append(text + "\n", "meta"))
+
+    def _refresh_status(self):
+        """Relance le diagnostic de démarrage (après installation d'Ollama p. ex.)."""
+        self.backend = resolve_backend(self.config)
+        self._set_backend_label()
+        self.install_ollama_btn.pack_forget()
+        self.pull_model_btn.pack_forget()
+        threading.Thread(target=self._status_check, daemon=True).start()
+
+    def _ask_yesno(self, text: str) -> bool:
+        """Question modale toujours visible : la fenêtre POC est topmost et
+        les boîtes de dialogue Tk s'afficheraient derrière ; on retire topmost
+        le temps de la question, puis on le rétablit."""
+        self.attributes("-topmost", False)
+        try:
+            return messagebox.askyesno("MistralDePoche", text)
+        finally:
+            self.attributes("-topmost", True)
+
+    def _offer_ollama_install(self):
+        """Installation assistée d'Ollama : chaque étape demande une validation explicite."""
+        confirm = self._ask_yesno(
+            "Installer Ollama maintenant ?\n\n"
+            "Étapes proposées :\n"
+            "1. Téléchargement de l'installateur officiel depuis ollama.com\n"
+            "2. Installation silencieuse sur ce PC\n"
+            f"3. Proposition de télécharger le modèle {ollama_setup.MODEL_DEFAULT} "
+            f"({ollama_setup.model_size_hint(ollama_setup.MODEL_DEFAULT)})\n\n"
+            "Ollama fait tourner les discussions en local ; cet installateur\n"
+            "est le seul téléchargement effectué.",
+        )
+        if not confirm:
+            return
+        threading.Thread(target=self._install_ollama_worker, daemon=True).start()
+
+    def _install_ollama_worker(self):
+        def log(text):
+            self.after(0, lambda t=text: self._append(t + "\n", "meta"))
+
+        try:
+            import tempfile
+
+            log("Téléchargement de l'installateur Ollama...")
+            dest = Path(tempfile.gettempdir()) / "OllamaSetup.exe"
+            with requests.get(ollama_setup.INSTALLER_URL, stream=True, timeout=30) as response:
+                response.raise_for_status()
+                total = int(response.headers.get("Content-Length") or 0)
+                done = 0
+                last_tenth = -1
+                with open(dest, "wb") as f:
+                    for chunk in response.iter_content(chunk_size=1 << 20):
+                        f.write(chunk)
+                        done += len(chunk)
+                        if total:
+                            tenth = done * 10 // total
+                            if tenth != last_tenth:
+                                log(f"  Téléchargement : {min(100, tenth * 10)} %")
+                                last_tenth = tenth
+            log("Installation d'Ollama (sa fenêtre peut s'afficher par-dessus, suivez sa progression)...")
+            # La fenêtre POC est topmost : elle masquerait l'installateur.
+            # On retire topmost le temps de l'installation, puis on le rétablit.
+            self.after(0, lambda: self.attributes("-topmost", False))
+            try:
+                install_ok = ollama_setup.run_installer(str(dest))
+            finally:
+                self.after(0, lambda: self.attributes("-topmost", True))
+            if not install_ok:
+                log("Échec de l'installation d'Ollama (l'installateur a signalé une erreur).")
+                return
+            exe = ollama_setup.ollama_executable()
+            if not exe:
+                log("Ollama installé mais ollama.exe introuvable ; relancez l'application.")
+                return
+            log(f"Ollama installé : {exe}")
+            base = self.config.get("ollama_base_url", "http://localhost:11434").rstrip("/")
+            try:
+                reachable = requests.get(f"{base}/api/tags", timeout=3).status_code == 200
+            except requests.RequestException:
+                reachable = False
+            if not reachable:
+                subprocess.Popen(
+                    [exe, "serve"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                time.sleep(3)
+            self.after(0, self._ask_pull_model)
+        except Exception as exc:
+            log(f"Installation interrompue : {exc}")
+
+    def _ask_pull_model(self):
+        model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+        if not self._ask_yesno(
+            f"Télécharger maintenant le modèle {model} "
+            f"({ollama_setup.model_size_hint(model)}) ?\n\n"
+            f"Sans modèle, Ollama ne peut pas répondre. Il peut aussi être\n"
+            f"téléchargé plus tard avec : ollama pull {model}",
+        ):
+            self._append(
+                f"(Modèle non téléchargé : lancez « ollama pull {model} » quand vous voudrez)\n",
+                "meta",
+            )
+            self._refresh_status()
+            return
+        threading.Thread(target=self._pull_model_worker, daemon=True).start()
+
+    def _pull_model_worker(self):
+        def log(text):
+            self.after(0, lambda t=text: self._append(t + "\n", "meta"))
+
+        model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+        log(f"Téléchargement du modèle {model} (peut être long)...")
+        if ollama_setup.pull_model(model):
+            log(f"Modèle {model} prêt ✔ Ollama est opérationnel en local.")
+        else:
+            log(f"Échec du téléchargement du modèle {model} (ollama pull).")
+        self.after(0, self._refresh_status)
+
+    def _set_backend_label(self):
+        text = {
+            "mistral": "☁️ API Mistral",
+            "ollama": "🖥️ Ollama (local)",
+        }.get(self.backend, self.backend)
+        self.backend_label.config(text=text)
+
+    def _set_context(self, text: str):
+        self.ctx_text.configure(state="normal")
+        self.ctx_text.delete("1.0", "end")
+        self.ctx_text.insert("1.0", text)
+        self.ctx_text.configure(state="disabled", bg=BG_DARK)
+
+    def _apply_key(self):
+        key = self.key_entry.get().strip()
+        if not key:
+            return
+        note = ""
+        if getattr(self, "save_key_var", None) and self.save_key_var.get():
+            env_name = self.config.get("mistral_api_key_env", "MISTRAL_API_KEY")
+            if save_api_key_persistent(env_name, key):
+                note = f" (enregistrée pour les prochains lancements via setx {env_name})"
+            else:
+                note = " (échec setx : clé conservée pour cette session uniquement)"
+        self.backend = apply_api_key(self.config, key)
+        self._set_backend_label()
+        self.key_frame.pack_forget()
+        self._append(f"Clé appliquée pour cette session → backend : {self.backend}{note}\n", "meta")
+
+    def on_hotkey(self):
+        text = get_selected_text() or clipboard_text()
+        if not text:
+            self._append("(Ctrl+Alt+M : aucune sélection détectée)\n", "meta")
+            return
+        self.selected_text = text
+        self.ctx_frame.pack(fill="x", padx=12, pady=4)
+        self._set_context(text)
+        if not self.entry.get("1.0", "end").strip():
+            self.entry.insert("1.0", context_prompt("other"))
+        self._append(f"Sélection capturée ({len(text)} car.) via Ctrl+Alt+M\n", "meta")
+        self.deiconify()
+        self.lift()
+        self.attributes("-topmost", True)
+        self.focus_force()
+
+    def _install_menu(self):
+        rc = install_context_menu()
+        if rc == 0:
+            messagebox.showinfo(
+                "MistralDePoche",
+                f"Entrée « {MENU_LABEL} » installée : clic droit sur un FICHIER\n"
+                f"dans l'Explorateur → « {MENU_LABEL} » (son texte sera chargé).\n\n"
+                f"(Le menu contextuel Windows n'apparaît pas sur le texte\n"
+                f"sélectionné dans les applications : utilisez Ctrl+Alt+M.)",
+            )
+            self._append(
+                "Menu contextuel installé ✔ (clic droit sur un fichier dans "
+                "l'Explorateur ; pour le texte sélectionné : Ctrl+Alt+M)\n",
+                "meta",
+            )
+        else:
+            messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
+
+    def _attach_file(self):
+        """Joindre un fichier texte (txt, md, docx) au contexte de discussion."""
+        path = filedialog.askopenfilename(
+            title="Joindre un fichier texte",
+            filetypes=[
+                ("Texte", "*.txt *.md *.docx *.py *.json *.csv *.log"),
+                ("Tous les fichiers", "*.*"),
+            ],
+        )
+        if not path:
+            return
+        text, error = read_file_text(path)
+        if error:
+            self._append(f"\n⚠️ Fichier non lu : {error}\n\n", "error")
+            return
+        self.selected_text = text
+        self.ctx_frame.pack(fill="x", padx=12, pady=4)
+        self._set_context(text)
+        if not self.entry.get("1.0", "end").strip():
+            self.entry.insert(
+                "1.0", "Voici le contenu de ce fichier. Peux-tu m'en discuter ?"
+            )
+        name = Path(path).name
+        self._append(
+            f"📄 Fichier joint : {name} ({len(text)} car.) — posez vos questions.\n\n",
+            "meta",
+        )
+        self.deiconify()
+        self.lift()
+        self.attributes("-topmost", True)
+        self.focus_force()
+
+    def _append(self, text: str, tag: str):
+        self.conversation.configure(state="normal")
+        self.conversation.insert("end", text, tag)
+        self.conversation.configure(state="disabled")
+        self.conversation.see("end")
+
+    def _on_enter(self, _event):
+        self._send()
+        return "break"
+
+    def _append_thinking(self):
+        """Affiche « Je réfléchis... » à la fin de la discussion.
+
+        La position est mémorisée par une marque Tk pour pouvoir effacer
+        la ligne au premier mot de la réponse.
+        """
+        self.conversation.configure(state="normal")
+        self.conversation.mark_set("thinking", "end-1c")
+        self.conversation.mark_gravity("thinking", "left")
+        self.conversation.insert("end", "🧠 Je réfléchis...\n\n", "meta")
+        self.conversation.configure(state="disabled")
+        self.conversation.see("end")
+
+    def _clear_thinking(self):
+        """Retire l'indicateur « Je réfléchis... » (première réponse reçue)."""
+        self.conversation.configure(state="normal")
+        try:
+            self.conversation.delete("thinking", "end-1c")
+        except Exception:
+            pass
+        self.conversation.configure(state="disabled")
+
+    def _send(self):
+        user_text = self.entry.get("1.0", "end").strip()
+        if not user_text:
+            return
+        self.entry.delete("1.0", "end")
+        self._append(f"🧑 {user_text}\n\n", "user")
+        messages = build_messages(self.selected_text, self.history, user_text)
+        self.history.append({"role": "user", "content": user_text})
+        model = poc_model(self.config, self.backend)
+        self._append("✨ ", "assistant")
+        self._append_thinking()
+        started = time.time()
+
+        first_token = {"seen": False}
+
+        def on_chunk(piece: str):
+            if not first_token["seen"]:
+                first_token["seen"] = True
+                self.after(0, self._clear_thinking)
+            self.after(0, lambda: self._append(piece, "assistant"))
+
+        def worker():
+            try:
+                reply = chat(
+                    backend=self.backend,
+                    config=self.config,
+                    model=model,
+                    messages=messages,
+                    on_chunk=on_chunk,
+                )
+            except Exception as exc:
+                # exc est supprime par Python a la fin du bloc except : le
+                # message doit etre evalue ici, pas dans la lambda diferee.
+                message = f"\n⚠️ Erreur : {exc}\n\n"
+                self.after(0, self._clear_thinking)
+                self.after(0, lambda: self._append(message, "error"))
+                if is_model_missing_error(message, self.backend):
+                    # Ollama est là mais le modèle manque : proposer le
+                    # téléchargement (avec validation explicite).
+                    self.after(0, self._ask_pull_model)
+                return
+            self.history.append({"role": "assistant", "content": reply})
+            elapsed = time.time() - started
+            done = f"\n\n✅ Réponse terminée ({elapsed:.1f} s)\n\n"
+            self.after(0, lambda: self._append("\n\n", "assistant"))
+            self.after(0, lambda: self._append(done, "meta"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _copy_last_reply(self):
+        last_assistant = next(
+            (m["content"] for m in reversed(self.history) if m["role"] == "assistant"),
+            "",
+        )
+        if not last_assistant:
+            self._append("(aucune réponse à copier pour l'instant)\n\n", "meta")
+            return
+        self.clipboard_clear()
+        self.clipboard_append(last_assistant)
+
+    def _new_conversation(self):
+        """Efface tout : historique, contexte, sélection et affichage."""
+        self.history.clear()
+        self.selected_text = ""
+        self.ctx_frame.pack_forget()
+        self.conversation.configure(state="normal")
+        self.conversation.delete("1.0", "end")
+        self.conversation.configure(state="disabled")
+        self._append("🧹 Nouvelle conversation (contexte et historique effacés)\n\n", "meta")
+        self.entry.focus_set()
+
+    def _forget_last(self):
+        """Retire le dernier échange de la mémoire du modèle.
+
+        Enlève la dernière question ET les réponses qui suivent. Le texte
+        reste affiché à l'écran, mais le modèle ne le recevra plus.
+        """
+        removed = 0
+        while self.history and self.history[-1]["role"] == "assistant":
+            self.history.pop()
+            removed += 1
+        if self.history and self.history[-1]["role"] == "user":
+            self.history.pop()
+            removed += 1
+        if removed == 0:
+            self._append("(rien à retirer : aucune question envoyée pour l'instant)\n\n", "meta")
+            return
+        self._append(
+            f"↩️ Dernier échange retiré de la mémoire du modèle ({removed} message(s)). "
+            "Le texte reste affiché ci-dessus, mais le modèle ne le verra plus.\n\n",
+            "meta",
+        )
+
+
+def main() -> int:
+    _install_error_logging()
+    parser = argparse.ArgumentParser(
+        description="MistralDePoche (POC) : discute avec Mistral du texte sélectionné."
+    )
+    parser.add_argument(
+        "--text", default=None,
+        help="Texte passé directement (sinon capture de la sélection).",
+    )
+    parser.add_argument(
+        "--no-capture", action="store_true",
+        help="Ne pas capturer la sélection (fenêtre de chat simple).",
+    )
+    parser.add_argument(
+        "--install-menu", action="store_true",
+        help="Installe l'entrée de menu contextuel Windows (HKCU) pointant vers cet exécutable, puis quitte.",
+    )
+    parser.add_argument(
+        "--no-hotkey", action="store_true",
+        help="Désactive le raccourci global Ctrl+Alt+M.",
+    )
+    parser.add_argument(
+        "file", nargs="?", default=None,
+        help="Fichier texte à discuter (utilisé par le menu contextuel Windows).",
+    )
+    args = parser.parse_args()
+
+    if args.install_menu:
+        rc = install_context_menu()
+        if IS_WINDOWS:
+            if rc == 0:
+                messagebox.showinfo(
+                    "MistralDePoche",
+                    f"Entrée « {MENU_LABEL} » installée : clic droit sur un FICHIER\n"
+                    f"dans l'Explorateur → « {MENU_LABEL} ».\n\n"
+                    f"(Le menu contextuel Windows n'apparaît pas sur le texte\n"
+                    f"sélectionné dans les applications : utilisez Ctrl+Alt+M.)",
+                )
+            else:
+                messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
+        return rc
+    file_text = ""
+    if args.file:
+        file_text, file_error = read_file_text(args.file)
+        if file_error:
+            print(f"Fichier non lu : {file_error}")
+    if args.text is not None:
+        selected = args.text
+    elif args.file and file_text:
+        selected = file_text
+    elif args.no_capture:
+        selected = ""
+    else:
+        selected = get_selected_text() or clipboard_text()
+
+    app = ChatPoc(selected_text=selected, use_hotkey=not args.no_hotkey)
+    app.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

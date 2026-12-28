@@ -1,0 +1,42 @@
+name: Build POC exe
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-poc:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Build MistralDePoche-POC.exe (fenêtré)
+        run: pyinstaller poc.spec --distpath dist --workpath build --clean
+
+      - name: Build MistralDePoche-POC-console.exe (console, pour lire la traceback dans un terminal)
+        run: pyinstaller --onefile --console --name MistralDePoche-POC-console --distpath dist --workpath build-console --clean poc.py
+
+      - name: Upload exe artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MistralDePoche-POC
+          path: |
+            dist/MistralDePoche-POC.exe
+            dist/MistralDePoche-POC-console.exe
+          retention-days: 30

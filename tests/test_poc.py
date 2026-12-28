@@ -1,0 +1,420 @@
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+try:
+    import tkinter  # noqa: F401
+except ImportError:
+    pytest.skip("tkinter indisponible (partie GUI non testable ici)", allow_module_level=True)
+
+import poc
+from poc import MODEL_CLOUD, SYSTEM_PROMPT, build_messages, poc_model
+
+
+def test_build_messages_without_selection():
+    messages = build_messages("", [], "Salut")
+    assert messages == [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": "Salut"},
+    ]
+
+
+def test_build_messages_with_selection_and_history():
+    history = [
+        {"role": "user", "content": "Q1"},
+        {"role": "assistant", "content": "R1"},
+    ]
+    messages = build_messages("mon texte sélectionné", history, "Q2")
+    assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
+    assert "mon texte sélectionné" in messages[0]["content"]
+    assert SYSTEM_PROMPT in messages[0]["content"], (
+        "le contexte doit etre fusionne dans le system principal"
+    )
+    assert messages[-1] == {"role": "user", "content": "Q2"}
+
+
+def test_build_messages_single_system_message():
+    """Regression (retour terrain n°7) : un 2e message system est ignore par
+    l'API Mistral, le contexte (fichier joint) etait perdu."""
+    history = [
+        {"role": "user", "content": "Q1"},
+        {"role": "assistant", "content": "R1"},
+    ]
+    messages = build_messages("CONTENU DU FICHIER JOINT", history, "Q2")
+    assert [m["role"] for m in messages].count("system") == 1, (
+        "un seul message system doit etre envoye"
+    )
+    assert "CONTENU DU FICHIER JOINT" in messages[0]["content"], (
+        "le modele doit voir le contenu du fichier joint"
+    )
+
+
+def test_poc_model_cloud_and_local():
+    config = {"ollama_model_default": "mistral:7b"}
+    assert poc_model(config, "mistral") == MODEL_CLOUD
+    assert poc_model(config, "ollama") == "mistral:7b"
+
+
+def test_install_menu_refused_off_windows(monkeypatch):
+    monkeypatch.setattr(poc, "IS_WINDOWS", False)
+    assert poc.install_context_menu() == 1
+
+
+def test_expected_menu_command_not_frozen():
+    command = poc.expected_menu_command()
+    assert command.startswith('"') and "poc.py" in command
+
+
+def test_backend_hint_ollama_unreachable(monkeypatch):
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    assert "MISTRAL_API_KEY" in poc.backend_hint("ollama", {}, reachable=False)
+    assert poc.backend_hint("ollama", {}, reachable=True) == ""
+
+
+def test_backend_hint_mistral_key(monkeypatch):
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    assert "MISTRAL_API_KEY" in poc.backend_hint("mistral", {}, reachable=False)
+    monkeypatch.setenv("MISTRAL_API_KEY", "k")
+    assert poc.backend_hint("mistral", {}, reachable=False) == ""
+
+
+def test_apply_api_key(monkeypatch):
+    import os
+
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    cfg = {"backend": "auto", "mistral_api_key_env": "MISTRAL_API_KEY"}
+    assert poc.apply_api_key(cfg, "") == "ollama"
+    assert poc.apply_api_key(cfg, "sk-test") == "mistral"
+    assert os.environ["MISTRAL_API_KEY"] == "sk-test"
+
+
+def test_start_global_hotkey_off_windows(monkeypatch):
+    monkeypatch.setattr(poc, "IS_WINDOWS", False)
+    assert poc.start_global_hotkey(None) is None
+
+
+def test_error_logging_installs_hooks():
+    import sys
+    import threading
+
+    old_exc, old_thread = sys.excepthook, threading.excepthook
+    try:
+        poc._install_error_logging()
+        assert sys.excepthook is poc.log_exception
+        assert callable(threading.excepthook)
+    finally:
+        sys.excepthook = old_exc
+        threading.excepthook = old_thread
+
+
+def test_error_log_path_name():
+    assert poc._error_log_path().name == "MistralDePoche-POC.error.log"
+
+
+def test_log_exception_writes_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(poc, "_error_log_path", lambda: tmp_path / "err.log")
+    poc.log_exception(ValueError, ValueError("boom"), None)
+    content = (tmp_path / "err.log").read_text(encoding="utf-8")
+    assert "ValueError: boom" in content
+
+
+def test_compute_window_size_fits_content():
+    width, height, x, y = poc.compute_window_size(540, 700, 1920, 1080)
+    assert width == 620
+    assert height == 720
+    assert x == 650
+    assert y == 120
+
+
+def test_compute_window_size_limited_by_screen():
+    width, height, x, y = poc.compute_window_size(900, 1200, 800, 600)
+    assert width <= 720
+    assert height <= 480
+    assert x >= 0 and y >= 0
+
+
+def test_compute_window_size_minimums():
+    width, height, _, _ = poc.compute_window_size(100, 100, 1920, 1080)
+    assert width == poc.MIN_WIDTH
+    assert height == poc.MIN_HEIGHT
+
+
+def test_build_setx_command():
+    assert poc.build_setx_command("MISTRAL_API_KEY", "sk-1") == [
+        "setx", "MISTRAL_API_KEY", "sk-1",
+    ]
+
+
+def test_save_api_key_persistent_off_windows(monkeypatch):
+    monkeypatch.setattr(poc, "IS_WINDOWS", False)
+    assert poc.save_api_key_persistent("MISTRAL_API_KEY", "sk-1") is False
+
+
+def test_error_callbacks_do_not_capture_exc():
+    """
+    Regression (retour terrain n°2) : Python supprime la variable d'exception
+    a la fin du bloc except. Un callback Tk differe (lambda) ne doit donc jamais
+    referencer exc directement, sinon NameError :
+    "cannot access free variable 'exc' where it is not associated with a value".
+    """
+    import re
+
+    src = Path(poc.__file__).read_text(encoding="utf-8")
+    handlers = re.findall(r"except [\w.]+ as exc:\n((?:[ \t]+.*\n)+)", src)
+    assert handlers, "aucun handler except ... as exc trouve dans poc.py"
+    faulty = [
+        line.strip()
+        for body in handlers
+        for line in body.splitlines()
+        if "lambda" in line and "{exc}" in line
+    ]
+    assert not faulty, f"lambda capturant exc (NameError diffee) : {faulty}"
+
+
+def test_is_model_missing_error():
+    assert poc.is_model_missing_error(
+        'http://localhost:11434/api/chat a répondu 404 : {"error":"model \'mistral:7b\' not found"}',
+        "ollama",
+    )
+    assert not poc.is_model_missing_error("connexion impossible", "ollama")
+    assert not poc.is_model_missing_error("model not found", "mistral")
+
+
+def test_ask_pull_model_dialog_signature():
+    """
+    Regression (retour terrain n°4) : _ask_pull_model doit appeler
+    _ask_yesno avec le seul message, sinon TypeError au moment de proposer
+    le telechargement du modele.
+    """
+    class FakeApp:
+        config = {}
+
+        def _ask_yesno(self, text):
+            assert isinstance(text, str)
+            return False
+
+        def _append(self, *a, **k):
+            pass
+
+        def _refresh_status(self):
+            pass
+
+    poc.ChatPoc._ask_pull_model(FakeApp())
+
+
+def test_offer_ollama_install_dialog_signature():
+    """Idem pour _offer_ollama_install (regression retour terrain n°4)."""
+    class FakeApp:
+        def _ask_yesno(self, text):
+            assert isinstance(text, str)
+            return False
+
+    poc.ChatPoc._offer_ollama_install(FakeApp())
+
+
+def test_thinking_indicator_shown_then_cleared():
+    """Retour terrain n°5 : l'app affiche « Je réfléchis... » puis le retire."""
+    class FakeConv:
+        def __init__(self):
+            self.ops = []
+
+        def configure(self, *a, **k):
+            self.ops.append(("configure", a))
+
+        def mark_set(self, *a):
+            self.ops.append(("mark_set", a))
+
+        def mark_gravity(self, *a):
+            self.ops.append(("mark_gravity", a))
+
+        def insert(self, *a):
+            self.ops.append(("insert", a))
+
+        def delete(self, *a):
+            self.ops.append(("delete", a))
+
+        def see(self, *a):
+            pass
+
+    conv = FakeConv()
+
+    class FakeApp:
+        conversation = conv
+
+    poc.ChatPoc._append_thinking(FakeApp())
+    assert any(
+        op[0] == "insert" and "Je réfléchis" in str(op[1]) for op in conv.ops
+    ), "l'indicateur Je réfléchis... doit etre insere"
+    assert any(op[0] == "mark_set" for op in conv.ops), "une marque Tk doit positionner l'indicateur"
+
+    conv.ops.clear()
+    poc.ChatPoc._clear_thinking(FakeApp())
+    assert any(op[0] == "delete" for op in conv.ops), "l'indicateur doit etre efface au premier mot"
+
+
+def test_expected_menu_command_frozen():
+    old_frozen = getattr(poc.sys, "frozen", False)
+    old_executable = poc.sys.executable
+    try:
+        poc.sys.frozen = True
+        poc.sys.executable = "C:/outils/MistralDePoche-POC.exe"
+        command = poc.expected_menu_command()
+    finally:
+        poc.sys.frozen = old_frozen
+        poc.sys.executable = old_executable
+    assert command.startswith('"C:/outils/MistralDePoche-POC.exe"')
+    assert '"%1"' in command, "l'exe doit recevoir le fichier clique-droit via %1"
+
+
+def test_read_file_text_txt(tmp_path):
+    target = tmp_path / "notes.txt"
+    target.write_text("Bonjour le fichier", encoding="utf-8")
+    text, err = poc.read_file_text(str(target))
+    assert err == "" and text == "Bonjour le fichier"
+
+
+def test_read_file_text_docx(tmp_path):
+    import zipfile
+
+    target = tmp_path / "doc.docx"
+    xml = (
+        "<w:document><w:body>"
+        "<w:p>Premier &amp; paragraphe</w:p>"
+        "<w:p>Second</w:p>"
+        "</w:body></w:document>"
+    )
+    with zipfile.ZipFile(target, "w") as archive:
+        archive.writestr("word/document.xml", xml)
+    text, err = poc.read_file_text(str(target))
+    assert err == ""
+    assert "Premier & paragraphe" in text, "les entites XML doivent etre decodees"
+    assert "Second" in text, "les paragraphes doivent etre separes"
+
+
+def test_read_file_text_unsupported(tmp_path):
+    target = tmp_path / "image.png"
+    target.write_bytes(b"\x89PNG fake")
+    text, err = poc.read_file_text(str(target))
+    assert text == "" and "png" in err
+
+
+def test_read_file_text_missing():
+    text, err = poc.read_file_text("Z:/inconnu/absent.txt")
+    assert text == "" and "introuvable" in err
+
+
+def test_read_file_text_truncated(tmp_path):
+    target = tmp_path / "long.txt"
+    target.write_text("a" * 500, encoding="utf-8")
+    text, err = poc.read_file_text(str(target), max_chars=50)
+    assert err == ""
+    assert text.endswith("(fichier tronqué)")
+    assert len(text) < 100
+
+
+def test_hotkey_hook_avoids_wintypes_ulong_ptr():
+    """Regression (retour terrain n°7) : wintypes.ULONG_PTR n'existe pas en
+    Python 3.12, le hook plantait au demarrage. Le module doit definir son
+    ULONG_PTR via ctypes.c_size_t."""
+    import inspect
+
+    source = inspect.getsource(poc.start_global_hotkey)
+    assert "wintypes.ULONG_PTR" not in source, (
+        "wintypes.ULONG_PTR n'existe pas et fait planter le hook"
+    )
+    assert "ULONG_PTR = ctypes.c_size_t" in source, (
+        "ULONG_PTR doit etre defini via ctypes.c_size_t"
+    )
+
+
+def test_new_conversation_clears_everything():
+    appended = []
+
+    class FakeConv:
+        def __init__(self):
+            self.deleted = []
+
+        def delete(self, start, end):
+            self.deleted.append((start, end))
+
+        def configure(self, **kwargs):
+            pass
+
+    class FakeFrame:
+        def __init__(self):
+            self.unpacked = False
+
+        def pack_forget(self):
+            self.unpacked = True
+
+    class FakeEntry:
+        def __init__(self):
+            self.focused = False
+
+        def focus_set(self):
+            self.focused = True
+
+    class FakeApp:
+        def __init__(self):
+            self.history = [
+                {"role": "user", "content": "Q1"},
+                {"role": "assistant", "content": "R1"},
+            ]
+            self.selected_text = "du texte joint"
+            self.conversation = FakeConv()
+            self.ctx_frame = FakeFrame()
+            self.entry = FakeEntry()
+
+        def _append(self, text, tag=None):
+            appended.append((text, tag))
+
+    app = FakeApp()
+    poc.ChatPoc._new_conversation(app)
+    assert app.history == [], "l'historique doit etre vide"
+    assert app.selected_text == "", "le contexte doit etre efface"
+    assert app.ctx_frame.unpacked, "le cadre de contexte doit etre masque"
+    assert ("1.0", "end") in app.conversation.deleted, "l'affichage doit etre vide"
+    assert app.entry.focused, "le curseur doit revenir a la saisie"
+    assert any(tag == "meta" for _, tag in appended), "un message meta doit confirmer le flush"
+
+
+def test_forget_last_removes_last_exchange():
+    appended = []
+
+    class FakeApp:
+        def __init__(self):
+            self.history = [
+                {"role": "user", "content": "Q1"},
+                {"role": "assistant", "content": "R1"},
+                {"role": "user", "content": "Q2"},
+                {"role": "assistant", "content": "R2"},
+            ]
+
+        def _append(self, text, tag=None):
+            appended.append(text)
+
+    app = FakeApp()
+    poc.ChatPoc._forget_last(app)
+    assert [m["content"] for m in app.history] == ["Q1", "R1"], (
+        "la derniere question et sa reponse doivent disparaitre de la memoire du modele"
+    )
+    assert any("retiré" in t for t in appended), "un message meta doit expliquer le retrait"
+
+
+def test_forget_last_on_empty_history():
+    appended = []
+
+    class FakeApp:
+        def __init__(self):
+            self.history = []
+
+        def _append(self, text, tag=None):
+            appended.append(text)
+
+    app = FakeApp()
+    poc.ChatPoc._forget_last(app)
+    assert app.history == []
+    assert any("rien à retirer" in t for t in appended)
