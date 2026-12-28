@@ -52,7 +52,7 @@ MIN_HEIGHT = 480
 def poc_model(config: dict, backend: str) -> str:
     """Modèle utilisé par le POC selon le backend effectif."""
     if backend == "ollama":
-        return config.get("ollama_model_default", "mistral:7b")
+        return config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
     return MODEL_CLOUD
 
 
@@ -477,7 +477,8 @@ class ChatPoc(tk.Tk):
             "Étapes proposées :\n"
             "1. Téléchargement de l'installateur officiel depuis ollama.com\n"
             "2. Installation silencieuse sur ce PC\n"
-            "3. Proposition de télécharger le modèle (environ 4,5 Go)\n\n"
+            f"3. Proposition de télécharger le modèle {ollama_setup.MODEL_DEFAULT} "
+            f"({ollama_setup.model_size_hint(ollama_setup.MODEL_DEFAULT)})\n\n"
             "Ollama fait tourner les discussions en local ; cet installateur\n"
             "est le seul téléchargement effectué.",
         )
@@ -543,7 +544,8 @@ class ChatPoc(tk.Tk):
     def _ask_pull_model(self):
         model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
         if not self._ask_yesno(
-            f"Télécharger maintenant le modèle {model} (environ 4,5 Go) ?\n\n"
+            f"Télécharger maintenant le modèle {model} "
+            f"({ollama_setup.model_size_hint(model)}) ?\n\n"
             f"Sans modèle, Ollama ne peut pas répondre. Il peut aussi être\n"
             f"téléchargé plus tard avec : ollama pull {model}",
         ):
@@ -633,6 +635,28 @@ class ChatPoc(tk.Tk):
         self._send()
         return "break"
 
+    def _append_thinking(self):
+        """Affiche « Je réfléchis... » à la fin de la discussion.
+
+        La position est mémorisée par une marque Tk pour pouvoir effacer
+        la ligne au premier mot de la réponse.
+        """
+        self.conversation.configure(state="normal")
+        self.conversation.mark_set("thinking", "end-1c")
+        self.conversation.mark_gravity("thinking", "left")
+        self.conversation.insert("end", "🧠 Je réfléchis...\n\n", "meta")
+        self.conversation.configure(state="disabled")
+        self.conversation.see("end")
+
+    def _clear_thinking(self):
+        """Retire l'indicateur « Je réfléchis... » (première réponse reçue)."""
+        self.conversation.configure(state="normal")
+        try:
+            self.conversation.delete("thinking", "end-1c")
+        except Exception:
+            pass
+        self.conversation.configure(state="disabled")
+
     def _send(self):
         user_text = self.entry.get("1.0", "end").strip()
         if not user_text:
@@ -643,8 +667,15 @@ class ChatPoc(tk.Tk):
         self.history.append({"role": "user", "content": user_text})
         model = poc_model(self.config, self.backend)
         self._append("✨ ", "assistant")
+        self._append_thinking()
+        started = time.time()
+
+        first_token = {"seen": False}
 
         def on_chunk(piece: str):
+            if not first_token["seen"]:
+                first_token["seen"] = True
+                self.after(0, self._clear_thinking)
             self.after(0, lambda: self._append(piece, "assistant"))
 
         def worker():
@@ -659,7 +690,8 @@ class ChatPoc(tk.Tk):
             except Exception as exc:
                 # exc est supprime par Python a la fin du bloc except : le
                 # message doit etre evalue ici, pas dans la lambda diferee.
-                message = f"\n⚠️ {exc}\n\n"
+                message = f"\n⚠️ Erreur : {exc}\n\n"
+                self.after(0, self._clear_thinking)
                 self.after(0, lambda: self._append(message, "error"))
                 if is_model_missing_error(message, self.backend):
                     # Ollama est là mais le modèle manque : proposer le
@@ -667,7 +699,10 @@ class ChatPoc(tk.Tk):
                     self.after(0, self._ask_pull_model)
                 return
             self.history.append({"role": "assistant", "content": reply})
+            elapsed = time.time() - started
+            done = f"\n\n✅ Réponse terminée ({elapsed:.1f} s)\n\n"
             self.after(0, lambda: self._append("\n\n", "assistant"))
+            self.after(0, lambda: self._append(done, "meta"))
 
         threading.Thread(target=worker, daemon=True).start()
 

@@ -9,7 +9,7 @@ DEFAULT_CONFIG = {
     "mistral_api_key_env": "MISTRAL_API_KEY",
     "mistral_base_url": "https://api.mistral.ai/v1",
     "ollama_base_url": "http://localhost:11434",
-    "ollama_model_default": "mistral:7b",
+    "ollama_model_default": "gemma3:1b",
     "default_agent": "mistral_base",
 }
 

@@ -12,7 +12,22 @@ from pathlib import Path
 
 INSTALLER_URL = "https://ollama.com/download/OllamaSetup.exe"
 SILENT_FLAGS = ["/SILENT"]
-MODEL_DEFAULT = "mistral:7b"
+# Modèle par défaut choisi pour les PC modests (8 Go de RAM, navigateur ouvert) :
+# gemma3:1b = environ 0,8 Go sur disque, environ 1,5 Go en RAM, bon en français.
+MODEL_DEFAULT = "gemma3:1b"
+MODEL_SIZE_HINTS = {
+    "gemma3:1b": "environ 0,8 Go (environ 1,5 Go en RAM)",
+    "gemma3:270m": "environ 0,3 Go",
+    "llama3.2:1b": "environ 1,3 Go",
+    "llama3.2:3b": "environ 2 Go",
+    "qwen2.5:1.5b": "environ 1 Go",
+    "mistral:7b": "environ 4,5 Go (16 Go de RAM recommandés)",
+}
+
+
+def model_size_hint(model: str) -> str:
+    """Taille lisible d'un modèle pour l'affichage (téléchargement)."""
+    return MODEL_SIZE_HINTS.get(model, "taille variable selon le modèle")
 
 
 def ollama_executable() -> str:

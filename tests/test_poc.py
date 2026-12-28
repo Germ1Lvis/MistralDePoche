@@ -194,3 +194,43 @@ def test_offer_ollama_install_dialog_signature():
             return False
 
     poc.ChatPoc._offer_ollama_install(FakeApp())
+
+
+def test_thinking_indicator_shown_then_cleared():
+    """Retour terrain n°5 : l'app affiche « Je réfléchis... » puis le retire."""
+    class FakeConv:
+        def __init__(self):
+            self.ops = []
+
+        def configure(self, *a, **k):
+            self.ops.append(("configure", a))
+
+        def mark_set(self, *a):
+            self.ops.append(("mark_set", a))
+
+        def mark_gravity(self, *a):
+            self.ops.append(("mark_gravity", a))
+
+        def insert(self, *a):
+            self.ops.append(("insert", a))
+
+        def delete(self, *a):
+            self.ops.append(("delete", a))
+
+        def see(self, *a):
+            pass
+
+    conv = FakeConv()
+
+    class FakeApp:
+        conversation = conv
+
+    poc.ChatPoc._append_thinking(FakeApp())
+    assert any(
+        op[0] == "insert" and "Je réfléchis" in str(op[1]) for op in conv.ops
+    ), "l'indicateur Je réfléchis... doit etre insere"
+    assert any(op[0] == "mark_set" for op in conv.ops), "une marque Tk doit positionner l'indicateur"
+
+    conv.ops.clear()
+    poc.ChatPoc._clear_thinking(FakeApp())
+    assert any(op[0] == "delete" for op in conv.ops), "l'indicateur doit etre efface au premier mot"

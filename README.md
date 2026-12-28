@@ -56,7 +56,7 @@ Chaque agent est un fichier JSON dans `agents/`. Réutilise les prompts système
   "description": "Expert en rédaction professionnelle",
   "system_prompt": "Tu es un expert en rédaction professionnelle...",
   "model_cloud": "mistral-small-latest",
-  "model_local": "mistral:7b",
+  "model_local": "gemma3:1b",
   "temperature": 0.3
 }
 ```
@@ -68,7 +68,7 @@ Le dossier `agents/` livré contient des exemples : `mistral_base.json`, `redact
 | | API Mistral (cloud) | Ollama (local) |
 |---|---|---|
 | Accès aux agents | Réutilise tes prompts système (pas de duplication de compte, juste le prompt) | Duplication locale nécessaire |
-| Performance | Meilleure | Dépend du GPU (Mistral 7B : ~8 Go RAM / 4 Go VRAM ; Mixtral 8x7B : ~24 Go RAM) |
+| Performance | Meilleure | Dépend du modèle ( défaut gemma3:1b : ~1,5 Go RAM ; Mistral 7B : ~8 Go RAM ; Mixtral 8x7B : ~24 Go RAM) |
 | Coût | Crédits gratuits puis payant | Gratuit |
 | Confidentialité | Données envoyées à Mistral | 100 % local |
 | Hors-ligne | Non | Oui |
@@ -81,7 +81,7 @@ Configuration (`config.json`, créé au premier lancement) :
   "mistral_api_key_env": "MISTRAL_API_KEY",
   "mistral_base_url": "https://api.mistral.ai/v1",
   "ollama_base_url": "http://localhost:11434",
-  "ollama_model_default": "mistral:7b",
+  "ollama_model_default": "gemma3:1b",
   "default_agent": "mistral_base"
 }
 ```
@@ -89,7 +89,7 @@ Configuration (`config.json`, créé au premier lancement) :
 - `"backend": "auto"` → cloud si clé API présente, sinon local Ollama
 - `"backend": "mistral"` / `"backend": "ollama"` → force le mode
 
-Pour le local : [installe Ollama](https://ollama.com) puis `ollama pull mistral:7b`.
+Pour le local : [installe Ollama](https://ollama.com) puis `ollama pull gemma3:1b`. Le défaut `gemma3:1b` ( environ 0,8 Go, environ 1,5 Go en RAM ) est choisi pour tenir sur un PC modeste ( 8 Go de RAM, navigateur ouvert ) tout en restant bon en français. Avec 16 Go de RAM ou plus, `mistral:7b` ( environ 4,5 Go ) offre une meilleure qualité : changer `ollama_model_default` dans `config.json` puis `ollama pull mistral:7b`.
 
 ## 📁 Structure
 
@@ -142,7 +142,7 @@ Lancement : `MistralDePoche-POC.exe` (capture la sélection courante, ou à déf
 
 Au démarrage, une ligne d'état indique le backend effectif (API Mistral avec/sans clé, ou Ollama local détecté/indisponible) et si l'entrée de menu contextuel est installée ; si aucune source n'est utilisable, une ligne d'aide indique quoi faire (définir MISTRAL_API_KEY ou installer Ollama), et les erreurs réseau sont affichées dans la discussion. Pour installer l'entrée « Discuter avec Mistral » du clic droit pointant vers l'exe : bouton **« Installer dans le menu contextuel »** dans la fenêtre du POC, ou `MistralDePoche-POC.exe --install-menu` (HKCU, sans droits admin ; boîte de confirmation affichée). Attention : une entrée `HKCU\...\*\shell` n'apparaît que sur les **fichiers** dans l'Explorateur (redémarrer l'Explorateur après l'installation), pas sur les sélections de texte à l'intérieur des applications.
 
-Si Ollama n'est ni détecté ni installé, un bouton **« Installer Ollama... »** apparaît dans la fenêtre : l'installation assistée télécharge l'installateur officiel (ollama.com), l'installe silencieusement, démarre le serveur si besoin, puis propose le téléchargement du modèle (environ 4,5 Go). Chaque étape demande une **validation explicite** : rien ne se télécharge ni ne s'installe sans clic. Pendant l'installation, la fenêtre de l'installateur s'affiche par-dessus (la fenêtre du POC cède temporairement son premier plan). Si Ollama est détecté mais que le modèle n'est pas encore téléchargé, un bouton **« Télécharger le modèle... »** apparaît, et le premier envoi échoué (modèle introuvable) propose aussi le téléchargement.
+Si Ollama n'est ni détecté ni installé, un bouton **« Installer Ollama... »** apparaît dans la fenêtre : l'installation assistée télécharge l'installateur officiel (ollama.com), l'installe silencieusement, démarre le serveur si besoin, puis propose le téléchargement du modèle ( défaut gemma3:1b, environ 0,8 Go ). Chaque étape demande une **validation explicite** : rien ne se télécharge ni ne s'installe sans clic. Pendant l'installation, la fenêtre de l'installateur s'affiche par-dessus (la fenêtre du POC cède temporairement son premier plan). Si Ollama est détecté mais que le modèle n'est pas encore téléchargé, un bouton **« Télécharger le modèle... »** apparaît, et le premier envoi échoué (modèle introuvable) propose aussi le téléchargement.
 
 Depuis n'importe quelle application, le raccourci global **Ctrl+Alt+M** capture la sélection courante et met la fenêtre au premier plan avec le texte en contexte (`--no-hotkey` pour le désactiver). Si aucune clé API n'est définie, un champ permet de la saisir pour la session uniquement (jamais enregistrée dans un fichier) ; cocher **« Enregistrer pour les prochains lancements »** l'écrit via `setx` dans l'environnement utilisateur Windows (registre HKCU) pour la retrouver aux lancements suivants. La fenêtre est dimensionnée à son contenu requis : les boutons Envoyer, Copier la réponse et Appliquer restent visibles à la taille de base, quel que soit le DPI de Windows. En cas de crash de l'exe fenêtré, la traceback est écrite dans `MistralDePoche-POC.error.log` (à côté de l'exe, repli `%TEMP%`) et affichée dans une boîte de dialogue — y compris pour les exceptions des callbacks Tk. L'artefact contient aussi `MistralDePoche-POC-console.exe` (build console) : lancé depuis un terminal (`cmd`), il affiche la traceback directement.
 

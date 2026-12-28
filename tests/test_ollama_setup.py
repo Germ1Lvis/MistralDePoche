@@ -41,3 +41,14 @@ def test_build_pull_command_raises_without_exe(monkeypatch):
 def test_build_serve_command(monkeypatch):
     monkeypatch.setattr(ollama_setup, "ollama_executable", lambda: "C:/ollama/ollama.exe")
     assert ollama_setup.build_serve_command() == ["C:/ollama/ollama.exe", "serve"]
+
+
+def test_model_default_is_small():
+    """Retour terrain n°5 : le défaut doit tenir sur 8 Go de RAM (Chrome ouvert)."""
+    assert ollama_setup.MODEL_DEFAULT == "gemma3:1b"
+    assert "0,8" in ollama_setup.model_size_hint(ollama_setup.MODEL_DEFAULT)
+
+
+def test_model_size_hint():
+    assert "4,5" in ollama_setup.model_size_hint("mistral:7b")
+    assert ollama_setup.model_size_hint("inconnu:99b") != ""
