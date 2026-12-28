@@ -93,6 +93,16 @@ Découpée honnêtement selon la faisabilité réelle :
   Le panneau proposera donc « priorité basse » et « profil machine », pas
   de faux réglages en % qui ne feraient rien.
   Placé en V1.5 (Confort), avec la note d'honnêteté affichée dans l'appli.
+- **E11d - Réglages de réponse (shortlist validée par Germain)** :
+  prompt système éditable (instructions permanentes données au modèle),
+  température (réponses rigoureuses ou créatives), keep_alive Ollama
+  (combien de temps le modèle reste chargé en RAM après une réponse ; à 0
+  la RAM est rendue immédiatement, au prix d'un rechargement à la question
+  suivante). Placé en V1.2 avec le panneau modèles.
+- **E11e - Réglages d'interface (shortlist validée par Germain)** :
+  taille de police, mémorisation de la position et de la taille de la
+  fenêtre entre les lancements, son discret de fin de réponse.
+  Placé en V1.5 (Confort).
 
 ## Pool d'exigences déjà connues (à replacer dans les jalons)
 

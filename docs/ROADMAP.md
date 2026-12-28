@@ -51,6 +51,9 @@ Cap : aucun. Difficulté moyenne. Contenu :
   suppression, choix du modèle par défaut ; profil machine (4 / 8 / 16 Go)
   qui conseille des modèles plus ou moins gros (mistral:7b, gemma3:4b
   deviennent proposés sur un profil 16 Go).
+- E11d : réglages de réponse : prompt système éditable (instructions
+  permanentes du modèle), température (rigoureux ou créatif), keep_alive
+  Ollama (0 = RAM rendue dès la réponse terminée).
 
 ## V1.3 « Bibliothèque locale » : mes dossiers, en local (priorité Germain)
 
@@ -83,6 +86,8 @@ Cap : aucun. Difficulté moyenne, itérative sur captures. Contenu :
   pour l'inférence (l'analyse cède le CPU, réponse plus lente mais poste
   fluide) + profil machine ; pas de faux réglages en % de CPU ou de RAM
   (Ollama ne les permet pas, l'appli ne les fera pas croire).
+- E11e : taille de police, position et taille de la fenêtre mémorisées,
+  son discret de fin de réponse.
 - Pool : bouton Réessayer, choix de l'agent dans l'exe.
 
 ## V2.0 « L'assistant de poste » : toujours là, bien intégré
