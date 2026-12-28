@@ -17,6 +17,7 @@ La roadmap (docs/ROADMAP.md) organise ces exigences en jalons.
 | E09 | Passe d'anonymisation locale bidirectionnelle : pseudonymisation avant envoi cloud, retraduction au retour | Moyenne-haute | Très forte (gros cap) | V3.0 |
 | E10 | Dictée vocale des consignes | Très basse | Forte | V3.0 ou plus tard |
 | E11 | Paramètres de l'application : choix/mise à jour des modèles selon le PC, thème clair/sombre, limites machine | Moyenne | Mixte (voir détail) | V1.2 puis V1.5 |
+| E12 | Accueillir des copies de skills Mistral (SKILL.md) et les mettre à jour quand ils évoluent | Moyenne-haute | Faible-moyenne (texte, standard ouvert) | V1.3 |
 
 ## Précisions par exigence
 
@@ -103,6 +104,46 @@ Découpée honnêtement selon la faisabilité réelle :
   taille de police, mémorisation de la position et de la taille de la
   fenêtre entre les lancements, son discret de fin de réponse.
   Placé en V1.5 (Confort).
+
+### E12 : skills embarqués (copies locales de skills Mistral)
+
+Demande du 28/12 : « pouvoir accueillir des copies des skills Mistral et
+pouvoir les mettre à jour s'ils évoluent en ligne ».
+
+Cadre technique vérifié : les skills Vibe/Work suivent le standard ouvert
+Agent Skills (agentskills.io) : un dossier contenant un `SKILL.md`
+(instructions + nom + description) et des fichiers supports optionnels.
+C'est du texte : MistralDePoche peut donc héberger des copies sans
+dépendance et sans envoyer quoi que ce soit en ligne.
+
+Honnêteté sur « s'ils évoluent en ligne » : il n'existe pas aujourd'hui de
+registre public Mistral où télécharger les skills. Ils vivent dans Vibe
+(Context > Skills) et Studio, personnels ou partagés au workspace. La mise
+à jour ne peut donc pas être automatique « depuis Mistral » ; elle se fait
+depuis la source que l'utilisateur fournit. Découpage :
+
+- **E12a - Accueillir des skills (faisable à 100 %)** : bouton
+  « Importer un skill » (dossier ou SKILL.md), copie dans `skills/` à côté
+  de l'exe, liste des skills importés (nom + description lus du SKILL.md),
+  activation d'un skill = son contenu est fusionné dans le message système
+  unique (le mécanisme des agents JSON existant est réutilisé : un skill
+  actif est un prompt système enrichi). Cap honnête : un skill trop long
+  pour la fenêtre de contexte du modèle local est tronqué, avec un message
+  qui le dit.
+- **E12b - Mettre à jour (faisable à 100 %)** : bouton « Mettre à jour »
+  par skill : re-copie depuis la source désignée (dossier ou SKILL.md
+  frais), remplace la copie locale ; date d'import affichée pour repérer
+  les copies périmées. Un skill édité dans Vibe se met à jour en re-copiant,
+  comme pour un fichier joint.
+- **E12c - Mise à jour automatique en ligne (à l'étude, non promis)** :
+  dépendrait d'un canal public Mistral (inexistant aujourd'hui) ou d'une
+  source configurée par l'utilisateur (dépôt git, URL de référence). À
+  reproposer si Mistral expose un jour les skills en ligne.
+
+Synergie : E12a généralise le « choix de l'agent dans l'exe » du pool
+(les agents JSON actuels = un cas particulier de skill).
+Placé en V1.3 (Bibliothèque locale : documents + skills) ; E12a seul peut
+avancer en V1.2 si Germain le veut (c'est petit).
 
 ## Pool d'exigences déjà connues (à replacer dans les jalons)
 

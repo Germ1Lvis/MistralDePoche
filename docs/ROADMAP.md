@@ -55,7 +55,7 @@ Cap : aucun. Difficulté moyenne. Contenu :
   permanentes du modèle), température (rigoureux ou créatif), keep_alive
   Ollama (0 = RAM rendue dès la réponse terminée).
 
-## V1.3 « Bibliothèque locale » : mes dossiers, en local (priorité Germain)
+## V1.3 « Bibliothèque locale » : mes dossiers et mes skills, en local (priorité Germain)
 
 Cap 1 : sélection de contenu. Un modèle local léger ne peut pas ingérer un
 dossier entier ; l'appli doit choisir quoi montrer. Contenu :
@@ -63,6 +63,11 @@ dossier entier ; l'appli doit choisir quoi montrer. Contenu :
   à la demande) ; bibliothèque déclarée une fois, disponible à chaque
   démarrage, souvent des PDF ; recherche par nom de fichier et mot-clé ;
   tout traité localement, jamais exporté (prépare E08).
+- E12a/E12b : accueillir des copies de skills Mistral (standard ouvert
+  Agent Skills : dossier + SKILL.md), les activer (fusion dans le prompt
+  système, comme les agents JSON) et les mettre à jour en re-copiant la
+  source ; E12c (mise à jour automatique en ligne) seulement si Mistral
+  expose un jour un canal public, sinon re-copie manuelle.
 - Suite E07 en V2.x seulement si nécessaire : sélection de passages
   pertinents / RAG local léger.
 
