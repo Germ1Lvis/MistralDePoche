@@ -63,13 +63,24 @@ def poc_model(config: dict, backend: str) -> str:
     return MODEL_CLOUD
 
 
-def build_messages(selected_text: str, history: list, user_text: str) -> list:
+def poc_vision_model(config: dict) -> str:
+    """Modèle vision local (analyse d'images), via Ollama uniquement."""
+    return config.get("ollama_vision_model_default", "moondream")
+
+
+def build_messages(
+    selected_text: str, history: list, user_text: str, images: list = None
+) -> list:
     """Construit la liste de messages envoyée au backend.
 
     Important : le contexte (sélection ou fichier joint) est FUSIONNÉ dans
     le message system principal. L'API Mistral n'honore pas un deuxième
     message "system" séparé : le contexte serait silencieusement perdu et
     le modèle répondrait comme s'il n'avait rien reçu (retour terrain n°7).
+
+    Les images (base64) ne sont attachées qu'au DERNIER message user : le
+    format est celui de l'API Ollama (champ "images" par message). Elles ne
+    partent jamais vers le cloud (voir backends.strip_images).
     """
     system = SYSTEM_PROMPT
     if selected_text:
@@ -79,7 +90,10 @@ def build_messages(selected_text: str, history: list, user_text: str) -> list:
         )
     messages = [{"role": "system", "content": system}]
     messages.extend(history)
-    messages.append({"role": "user", "content": user_text})
+    user_message = {"role": "user", "content": user_text}
+    if images:
+        user_message["images"] = list(images)
+    messages.append(user_message)
     return messages
 
 
@@ -154,18 +168,33 @@ WH_KEYBOARD_LL = 13
 
 
 def read_file_text(path: str, max_chars: int = 60000) -> tuple:
-    """Lit le texte d'un fichier joint (txt, md, docx...). Retourne (texte, erreur).
+    """Lit le texte d'un fichier joint (txt, md, pdf, docx...). Retourne (texte, erreur).
 
     L'erreur vaut '' quand tout va bien. docx est lu sans dépendance via
-    zipfile (word/document.xml). Les fichiers plus longs que max_chars sont
-    tronqués : le modèle ne reçoit que le début.
+    zipfile (word/document.xml), pdf via pypdf. Les fichiers plus longs que
+    max_chars sont tronqués : le modèle ne reçoit que le début.
     """
     p = Path(path)
     if not p.is_file():
         return "", f"fichier introuvable : {path}"
     suffix = p.suffix.lower()
     try:
-        if suffix == ".docx":
+        if suffix == ".pdf":
+            try:
+                from pypdf import PdfReader
+            except ImportError:
+                return "", "pdf non lisible : module pypdf absent du build"
+            reader = PdfReader(str(p))
+            parts = []
+            for page in reader.pages:
+                parts.append(page.extract_text() or "")
+            text = "\n".join(parts)
+            if not text.strip() and reader.pages:
+                return "", (
+                    "le pdf ne contient pas de texte lisible "
+                    "(pdf scanné ? l'OCR n'est pas pris en charge)"
+                )
+        elif suffix == ".docx":
             import re
             import zipfile
 
@@ -190,7 +219,7 @@ def read_file_text(path: str, max_chars: int = 60000) -> tuple:
                 except UnicodeDecodeError:
                     continue
         else:
-            return "", f"type non lu pour l'instant : {suffix} (txt, md, docx ; pdf à venir)"
+            return "", f"type non lu pour l'instant : {suffix} (txt, md, pdf, docx, images)"
     except Exception as exc:
         return "", f"lecture impossible : {exc}"
     text = text.strip()
@@ -199,6 +228,75 @@ def read_file_text(path: str, max_chars: int = 60000) -> tuple:
     if len(text) > max_chars:
         text = text[:max_chars] + "\n... (fichier tronqué)"
     return text, ""
+
+
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+
+
+def read_image_b64(path: str, max_side: int = 1024) -> tuple:
+    """Lit une image et retourne (base64_png, erreur), prête pour Ollama.
+
+    L'image est réduite à max_side pixels de côté (économie de RAM et de
+    réseau local : moondream n'a pas besoin d'une photo pleine résolution).
+    """
+    p = Path(path)
+    if not p.is_file():
+        return "", f"fichier introuvable : {path}"
+    if p.suffix.lower() not in IMAGE_SUFFIXES:
+        return "", f"type d'image non lu pour l'instant : {p.suffix.lower()}"
+    try:
+        import base64
+        import io
+
+        from PIL import Image
+    except ImportError:
+        return "", "images non lisibles : module Pillow absent du build"
+    try:
+        with Image.open(p) as img:
+            img = img.convert("RGB")
+            img.thumbnail((max_side, max_side))
+            buffer = io.BytesIO()
+            img.save(buffer, format="PNG")
+        return base64.b64encode(buffer.getvalue()).decode("ascii"), ""
+    except Exception as exc:
+        return "", f"lecture impossible : {exc}"
+
+
+def clipboard_image_b64(max_side: int = 1024) -> tuple:
+    """Image du presse-papiers Windows -> (base64_png, erreur).
+
+    Accepte une image copiée (capture, copie d'une image) ou un fichier
+    image copié dans l'Explorateur (premier fichier image trouvé).
+    """
+    if not IS_WINDOWS:
+        return "", "presse-papiers image : Windows uniquement pour l'instant"
+    try:
+        from PIL import ImageGrab
+    except ImportError:
+        return "", "images non lisibles : module Pillow absent du build"
+    grabbed = ImageGrab.grabclipboard()
+    if grabbed is None:
+        return "", "aucune image dans le presse-papiers"
+    import io
+
+    if isinstance(grabbed, list):
+        # Fichiers copiés dans l'Explorateur : premier fichier image.
+        for candidate in grabbed:
+            if Path(candidate).suffix.lower() in IMAGE_SUFFIXES:
+                return read_image_b64(candidate, max_side=max_side)
+        return "", "aucun fichier image (png, jpg...) dans le presse-papiers"
+    try:
+        import base64
+
+        from PIL import Image
+
+        img = grabbed.convert("RGB")
+        img.thumbnail((max_side, max_side))
+        buffer = io.BytesIO()
+        img.save(buffer, format="PNG")
+        return base64.b64encode(buffer.getvalue()).decode("ascii"), ""
+    except Exception as exc:
+        return "", f"lecture impossible : {exc}"
 
 
 def start_global_hotkey(app):
@@ -374,6 +472,7 @@ class ChatPoc(tk.Tk):
         self.config = load_config()
         self.backend = resolve_backend(self.config)
         self.history: list = []
+        self.attached_images: list = []  # [{"name": ..., "b64": ...}, ...]
         self._build_ui()
         self._center_and_show()
         threading.Thread(target=self._status_check, daemon=True).start()
@@ -491,6 +590,13 @@ class ChatPoc(tk.Tk):
             tools, text="↩️ Retirer le dernier échange",
             command=self._forget_last, relief="groove", cursor="hand2",
         ).pack(side="left", padx=(6, 0))
+        if IS_WINDOWS:
+            tk.Button(
+                tools, text="📷 Coller une image",
+                command=self._paste_image, relief="groove", cursor="hand2",
+            ).pack(side="left", padx=(6, 0))
+        self.images_label = tk.Label(tools, bg=BG, fg="#7b2d8b")
+        self.images_label.pack(side="right")
 
         bottom = tk.Frame(self, bg=BG)
         bottom.pack(fill="x", padx=12, pady=(2, 10))
@@ -665,8 +771,14 @@ class ChatPoc(tk.Tk):
         except Exception as exc:
             log(f"Installation interrompue : {exc}")
 
-    def _ask_pull_model(self):
-        model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+    def _ask_pull_model(self, model: str = None):
+        """Propose le téléchargement d'un modèle Ollama (validation explicite).
+
+        Sans argument : le modèle de chat par défaut. Avec argument : le
+        modèle concerné (ex : le modèle vision après une image).
+        """
+        if model is None:
+            model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
         if not self._ask_yesno(
             f"Télécharger maintenant le modèle {model} "
             f"({ollama_setup.model_size_hint(model)}) ?\n\n"
@@ -679,13 +791,14 @@ class ChatPoc(tk.Tk):
             )
             self._refresh_status()
             return
-        threading.Thread(target=self._pull_model_worker, daemon=True).start()
+        threading.Thread(target=self._pull_model_worker, args=(model,), daemon=True).start()
 
-    def _pull_model_worker(self):
+    def _pull_model_worker(self, model: str = None):
         def log(text):
             self.after(0, lambda t=text: self._append(t + "\n", "meta"))
 
-        model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+        if model is None:
+            model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
         log(f"Téléchargement du modèle {model} (peut être long)...")
         if ollama_setup.pull_model(model):
             log(f"Modèle {model} prêt ✔ Ollama est opérationnel en local.")
@@ -756,16 +869,57 @@ class ChatPoc(tk.Tk):
         else:
             messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
 
+    def _attach_image(self, name: str, b64: str):
+        """Mémorise une image jointe (envoyée avec le PROCHAIN message)."""
+        self.attached_images.append({"name": name, "b64": b64})
+        self._refresh_images_label()
+        self._append(
+            f"🖼️ Image jointe : {name} — elle sera analysée en LOCAL "
+            f"avec le prochain message (jamais envoyée en ligne).\n\n",
+            "meta",
+        )
+
+    def _refresh_images_label(self):
+        count = len(self.attached_images)
+        if count:
+            self.images_label.configure(text=f"🖼️ {count} image(s) prête(s)")
+        else:
+            self.images_label.configure(text="")
+
+    def _paste_image(self):
+        """Colle l'image du presse-papiers (capture ou fichier copié)."""
+        b64, error = clipboard_image_b64()
+        if error:
+            self._append(f"\n⚠️ Image non collée : {error}\n\n", "error")
+            return
+        self._attach_image("presse-papiers", b64)
+        self.deiconify()
+        self.lift()
+        self.attributes("-topmost", True)
+        self.focus_force()
+
     def _attach_file(self):
-        """Joindre un fichier texte (txt, md, docx) au contexte de discussion."""
+        """Joindre un fichier (txt, md, pdf, docx) ou une image en contexte."""
         path = filedialog.askopenfilename(
-            title="Joindre un fichier texte",
+            title="Joindre un fichier",
             filetypes=[
-                ("Texte", "*.txt *.md *.docx *.py *.json *.csv *.log"),
+                ("Texte et pdf", "*.txt *.md *.pdf *.docx *.py *.json *.csv *.log"),
+                ("Images", "*.png *.jpg *.jpeg *.bmp *.webp"),
                 ("Tous les fichiers", "*.*"),
             ],
         )
         if not path:
+            return
+        if Path(path).suffix.lower() in IMAGE_SUFFIXES:
+            b64, error = read_image_b64(path)
+            if error:
+                self._append(f"\n⚠️ Fichier non lu : {error}\n\n", "error")
+                return
+            self._attach_image(Path(path).name, b64)
+            self.deiconify()
+            self.lift()
+            self.attributes("-topmost", True)
+            self.focus_force()
             return
         text, error = read_file_text(path)
         if error:
@@ -826,9 +980,25 @@ class ChatPoc(tk.Tk):
             return
         self.entry.delete("1.0", "end")
         self._append(f"🧑 {user_text}\n\n", "user")
-        messages = build_messages(self.selected_text, self.history, user_text)
+        images = [img["b64"] for img in self.attached_images]
+        if images:
+            # Cadrage local-first : une image ne part JAMAIS en ligne.
+            # La requête est forcée sur Ollama avec le modèle vision local.
+            backend = "ollama"
+            model = poc_vision_model(self.config)
+            if self.backend != "ollama":
+                self._append(
+                    f"🖥️ Image jointe → analyse LOCALE avec {model} "
+                    "(vos images ne quittent jamais votre ordinateur).\n\n",
+                    "meta",
+                )
+            self.attached_images = []
+            self._refresh_images_label()
+        else:
+            backend = self.backend
+            model = poc_model(self.config, self.backend)
+        messages = build_messages(self.selected_text, self.history, user_text, images)
         self.history.append({"role": "user", "content": user_text})
-        model = poc_model(self.config, self.backend)
         self._append("✨ ", "assistant")
         self._append_thinking()
         started = time.time()
@@ -844,7 +1014,7 @@ class ChatPoc(tk.Tk):
         def worker():
             try:
                 reply = chat(
-                    backend=self.backend,
+                    backend=backend,
                     config=self.config,
                     model=model,
                     messages=messages,
@@ -856,10 +1026,11 @@ class ChatPoc(tk.Tk):
                 message = f"\n⚠️ Erreur : {exc}\n\n"
                 self.after(0, self._clear_thinking)
                 self.after(0, lambda: self._append(message, "error"))
-                if is_model_missing_error(message, self.backend):
+                if is_model_missing_error(message, backend):
                     # Ollama est là mais le modèle manque : proposer le
-                    # téléchargement (avec validation explicite).
-                    self.after(0, self._ask_pull_model)
+                    # téléchargement (avec validation explicite). Le modèle
+                    # concerné est celui qui vient d'échouer (chat ou vision).
+                    self.after(0, lambda: self._ask_pull_model(model))
                 return
             self.history.append({"role": "assistant", "content": reply})
             elapsed = time.time() - started
@@ -884,6 +1055,8 @@ class ChatPoc(tk.Tk):
         """Efface tout : historique, contexte, sélection et affichage."""
         self.history.clear()
         self.selected_text = ""
+        self.attached_images = []
+        self._refresh_images_label()
         self.ctx_frame.pack_forget()
         self.conversation.configure(state="normal")
         self.conversation.delete("1.0", "end")

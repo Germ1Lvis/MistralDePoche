@@ -357,6 +357,14 @@ def test_new_conversation_clears_everything():
         def focus_set(self):
             self.focused = True
 
+    class FakeLabel:
+        def __init__(self):
+            self.texts = []
+
+        def configure(self, **kwargs):
+            if "text" in kwargs:
+                self.texts.append(kwargs["text"])
+
     class FakeApp:
         def __init__(self):
             self.history = [
@@ -364,9 +372,14 @@ def test_new_conversation_clears_everything():
                 {"role": "assistant", "content": "R1"},
             ]
             self.selected_text = "du texte joint"
+            self.attached_images = [{"name": "x.png", "b64": "abc"}]
             self.conversation = FakeConv()
             self.ctx_frame = FakeFrame()
             self.entry = FakeEntry()
+            self.images_label = FakeLabel()
+
+        def _refresh_images_label(self):
+            self.images_label.configure(text=f"{len(self.attached_images)} image(s)")
 
         def _append(self, text, tag=None):
             appended.append((text, tag))
@@ -375,6 +388,8 @@ def test_new_conversation_clears_everything():
     poc.ChatPoc._new_conversation(app)
     assert app.history == [], "l'historique doit etre vide"
     assert app.selected_text == "", "le contexte doit etre efface"
+    assert app.attached_images == [], "les images jointes doivent etre effacees"
+    assert app.images_label.texts[-1] == "0 image(s)", "le compteur d'images doit retomber a zero"
     assert app.ctx_frame.unpacked, "le cadre de contexte doit etre masque"
     assert ("1.0", "end") in app.conversation.deleted, "l'affichage doit etre vide"
     assert app.entry.focused, "le curseur doit revenir a la saisie"
@@ -418,3 +433,113 @@ def test_forget_last_on_empty_history():
     poc.ChatPoc._forget_last(app)
     assert app.history == []
     assert any("rien à retirer" in t for t in appended)
+
+
+def _pdf_bytes(text: str) -> bytes:
+    """Construit un pdf minimal valide (avec table xref) contenant du texte."""
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+        ),
+    ]
+    stream = b"BT /F1 12 Tf 72 720 Td (" + text.encode("utf-8") + b") Tj ET"
+    objects.append(
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream"
+    )
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += str(index).encode() + b" 0 obj\n" + body + b"\nendobj\n"
+    xref_pos = len(out)
+    out += b"xref\n0 " + str(len(objects) + 1).encode() + b"\n"
+    out += b"0000000000 65535 f \n"
+    for off in offsets:
+        out += ("%010d 00000 n \n" % off).encode()
+    out += (
+        b"trailer\n<< /Size " + str(len(objects) + 1).encode()
+        + b" /Root 1 0 R >>\nstartxref\n" + str(xref_pos).encode() + b"\n%%EOF"
+    )
+    return bytes(out)
+
+
+def test_read_file_text_pdf(tmp_path):
+    target = tmp_path / "cahier.pdf"
+    target.write_bytes(_pdf_bytes("Premier paragraphe du pdf de test"))
+    text, err = poc.read_file_text(str(target))
+    assert err == "", "le pdf doit etre lu : " + err
+    assert "Premier paragraphe du pdf de test" in text, (
+        "le texte du pdf doit etre extrait (vrai pypdf en CI, stub en local)"
+    )
+
+
+def test_read_file_text_pdf_supported_suffix():
+    text, err = poc.read_file_text("Z:/inconnu/absent.pdf")
+    assert text == ""
+    assert "introuvable" in err, "un pdf absent doit donner l'erreur introuvable, pas type non lu"
+
+
+def test_read_image_b64_png(tmp_path):
+    from PIL import Image
+
+    target = tmp_path / "rouge.png"
+    Image.new("RGB", (50, 50), (200, 30, 30)).save(target)
+    b64, err = poc.read_image_b64(str(target))
+    assert err == "" and len(b64) > 100
+    import base64
+    import io
+
+    decoded = base64.b64decode(b64)
+    assert decoded[:4] == b"\x89PNG", "le resultat doit etre un png encode en base64"
+    assert Image.open(io.BytesIO(decoded)).size == (50, 50)
+
+
+def test_read_image_b64_resized(tmp_path):
+    from PIL import Image
+
+    target = tmp_path / "grande.png"
+    Image.new("RGB", (3000, 3000), (0, 0, 200)).save(target)
+    b64, err = poc.read_image_b64(str(target), max_side=1024)
+    assert err == ""
+    import base64
+    import io
+
+    decoded = base64.b64decode(b64)
+    width, height = Image.open(io.BytesIO(decoded)).size
+    assert width <= 1024 and height <= 1024, (
+        "une image trop grande doit etre reduite avant l'envoi (RAM locale)"
+    )
+
+
+def test_read_image_b64_rejects_text(tmp_path):
+    target = tmp_path / "notes.txt"
+    target.write_text("Bonjour", encoding="utf-8")
+    b64, err = poc.read_image_b64(str(target))
+    assert b64 == "" and "type d'image" in err
+
+
+def test_clipboard_image_off_windows():
+    if poc.IS_WINDOWS:
+        return
+    b64, err = poc.clipboard_image_b64()
+    assert b64 == ""
+    assert "Windows" in err, "hors Windows le presse-papiers image doit refuser proprement"
+
+
+def test_build_messages_with_images():
+    messages = poc.build_messages("", [], "Que vois-tu ?", images=["abc123"])
+    assert messages[-1]["images"] == ["abc123"], (
+        "les images doivent etre attachees au dernier message user"
+    )
+    messages = poc.build_messages("", [], "Que vois-tu ?")
+    assert "images" not in messages[-1], "sans image jointe, pas de champ images"
+
+
+def test_poc_vision_model_default():
+    assert poc.poc_vision_model({}) == "moondream"
+    config = {"ollama_vision_model_default": "llava:7b"}
+    assert poc.poc_vision_model(config) == "llava:7b"
