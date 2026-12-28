@@ -473,7 +473,6 @@ class ChatPoc(tk.Tk):
     def _offer_ollama_install(self):
         """Installation assistée d'Ollama : chaque étape demande une validation explicite."""
         confirm = self._ask_yesno(
-            "MistralDePoche",
             "Installer Ollama maintenant ?\n\n"
             "Étapes proposées :\n"
             "1. Téléchargement de l'installateur officiel depuis ollama.com\n"
@@ -544,7 +543,6 @@ class ChatPoc(tk.Tk):
     def _ask_pull_model(self):
         model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
         if not self._ask_yesno(
-            "MistralDePoche",
             f"Télécharger maintenant le modèle {model} (environ 4,5 Go) ?\n\n"
             f"Sans modèle, Ollama ne peut pas répondre. Il peut aussi être\n"
             f"téléchargé plus tard avec : ollama pull {model}",

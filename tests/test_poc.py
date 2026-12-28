@@ -162,3 +162,35 @@ def test_is_model_missing_error():
     )
     assert not poc.is_model_missing_error("connexion impossible", "ollama")
     assert not poc.is_model_missing_error("model not found", "mistral")
+
+
+def test_ask_pull_model_dialog_signature():
+    """
+    Regression (retour terrain n°4) : _ask_pull_model doit appeler
+    _ask_yesno avec le seul message, sinon TypeError au moment de proposer
+    le telechargement du modele.
+    """
+    class FakeApp:
+        config = {}
+
+        def _ask_yesno(self, text):
+            assert isinstance(text, str)
+            return False
+
+        def _append(self, *a, **k):
+            pass
+
+        def _refresh_status(self):
+            pass
+
+    poc.ChatPoc._ask_pull_model(FakeApp())
+
+
+def test_offer_ollama_install_dialog_signature():
+    """Idem pour _offer_ollama_install (regression retour terrain n°4)."""
+    class FakeApp:
+        def _ask_yesno(self, text):
+            assert isinstance(text, str)
+            return False
+
+    poc.ChatPoc._offer_ollama_install(FakeApp())
