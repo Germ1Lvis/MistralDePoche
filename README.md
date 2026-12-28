@@ -100,18 +100,30 @@ MistralDePoche/
 │   ├── config.py        # Chargement/sauvegarde de la config
 │   ├── agents.py        # Chargement des agents depuis agents/*.json
 │   ├── backends.py      # Backends Mistral API + Ollama (streaming, thread-safe)
+│   ├── ollama_setup.py  # Installation assistée d'Ollama (validation explicite)
 │   ├── capture.py       # Capture du texte sélectionné (Windows) + détection app active
 │   └── app.py           # Fenêtre de chat Tkinter
 ├── agents/              # Définitions d'agents (JSON)
 ├── tests/
 │   ├── test_config.py
 │   ├── test_agents.py
-│   └── test_backends.py
+│   ├── test_backends.py
+│   ├── test_poc.py
+│   └── test_ollama_setup.py
 ├── context_menu.py      # Installation/retrait du menu contextuel Windows
 ├── main.py              # Point d'entrée
 ├── requirements.txt
 └── README.md
 ```
+
+## 🧪 Tests
+
+```bash
+pip install pytest
+pytest
+```
+
+> Les tests se lancent aussi sous Linux (les parties Windows sont skippées/mockées).
 
 ## 📦 POC exécutable (exe Windows)
 
@@ -128,22 +140,15 @@ pyinstaller poc.spec --distpath dist --workpath build --clean
 
 Lancement : `MistralDePoche-POC.exe` (capture la sélection courante, ou à défaut le contenu actuel du presse-papier), ou `MistralDePoche-POC.exe --text "..."` / `--no-capture`.
 
-Au démarrage, une ligne d'état indique le backend effectif (API Mistral avec/sans clé, ou Ollama local détecté/indisponible) et si l'entrée de menu contextuel est installée ; si aucune source n'est utilisable, une ligne d'aide indique quoi faire (définir `MISTRAL_API_KEY` ou lancer Ollama), et les erreurs réseau sont affichées dans la discussion. Pour installer l'entrée « Discuter avec Mistral » du clic droit pointant vers l'exe : bouton **« Installer dans le menu contextuel »** dans la fenêtre du POC, ou `MistralDePoche-POC.exe --install-menu` (HKCU, sans droits admin ; boîte de confirmation affichée). Attention : une entrée `HKCU\...\*\shell` n'apparaît que sur les **fichiers** dans l'Explorateur (redémarrer l'Explorateur après l'installation), pas sur les sélections de texte à l'intérieur des applications.
+Au démarrage, une ligne d'état indique le backend effectif (API Mistral avec/sans clé, ou Ollama local détecté/indisponible) et si l'entrée de menu contextuel est installée ; si aucune source n'est utilisable, une ligne d'aide indique quoi faire (définir MISTRAL_API_KEY ou installer Ollama), et les erreurs réseau sont affichées dans la discussion. Pour installer l'entrée « Discuter avec Mistral » du clic droit pointant vers l'exe : bouton **« Installer dans le menu contextuel »** dans la fenêtre du POC, ou `MistralDePoche-POC.exe --install-menu` (HKCU, sans droits admin ; boîte de confirmation affichée). Attention : une entrée `HKCU\...\*\shell` n'apparaît que sur les **fichiers** dans l'Explorateur (redémarrer l'Explorateur après l'installation), pas sur les sélections de texte à l'intérieur des applications.
 
-Depuis n'importe quelle application, le raccourci global **Ctrl+Alt+M** capture la sélection courante et met la fenêtre au premier plan avec le texte en contexte (`--no-hotkey` pour le désactiver). Si aucune clé API n'est définie, un champ permet de la saisir pour la session uniquement (jamais enregistrée dans un fichier). En cas de crash de l'exe fenêtré, la traceback est écrite dans `MistralDePoche-POC.error.log` (à côté de l'exe, repli `%TEMP%`) et affichée dans une boîte de dialogue — y compris pour les exceptions des callbacks Tk. L'artefact contient aussi `MistralDePoche-POC-console.exe` (build console) : lancé depuis un terminal (`cmd`), il affiche la traceback directement.
+Si Ollama n'est ni détecté ni installé, un bouton **« Installer Ollama... »** apparaît dans la fenêtre : l'installation assistée télécharge l'installateur officiel (ollama.com), l'installe silencieusement, démarre le serveur si besoin, puis propose le téléchargement du modèle (environ 4,5 Go). Chaque étape demande une **validation explicite** : rien ne se télécharge ni ne s'installe sans clic.
 
-## 🧪 Tests
-
-```bash
-pip install pytest
-pytest
-```
-
-> Les tests se lancent aussi sous Linux (les parties Windows sont skippées/mockées).
+Depuis n'importe quelle application, le raccourci global **Ctrl+Alt+M** capture la sélection courante et met la fenêtre au premier plan avec le texte en contexte (`--no-hotkey` pour le désactiver). Si aucune clé API n'est définie, un champ permet de la saisir pour la session uniquement (jamais enregistrée dans un fichier) ; cocher **« Enregistrer pour les prochains lancements »** l'écrit via `setx` dans l'environnement utilisateur Windows (registre HKCU) pour la retrouver aux lancements suivants. La fenêtre est dimensionnée à son contenu requis : les boutons Envoyer, Copier la réponse et Appliquer restent visibles à la taille de base, quel que soit le DPI de Windows. En cas de crash de l'exe fenêtré, la traceback est écrite dans `MistralDePoche-POC.error.log` (à côté de l'exe, repli `%TEMP%`) et affichée dans une boîte de dialogue — y compris pour les exceptions des callbacks Tk. L'artefact contient aussi `MistralDePoche-POC-console.exe` (build console) : lancé depuis un terminal (`cmd`), il affiche la traceback directement.
 
 ## ⚠️ Sécurité
 
-- La clé API n'est **jamais stockée dans un fichier** : lue depuis `MISTRAL_API_KEY` (variable d'environnement)
+- La clé API n'est **jamais stockée dans un fichier** : lue depuis `MISTRAL_API_KEY` (variable d'environnement), ou saisie en session (l'option setx, explicite et signalée, reste le seul écrit possible)
 - Le mode local Ollama n'écoute que sur `localhost`
 
 ## 🗺️ Idées suivantes
@@ -151,3 +156,4 @@ pytest
 - [ ] Extension navigateur pour capturer la sélection sans passer par le presse-papier
 - [ ] Injection directe de la réponse dans Word (via `pywin32`)
 - [ ] Icône dans la barre des tâches avec historique des discussions
+- [ ] Local par défaut : appels cloud uniquement sur proposition avec validation explicite (cadrage en cours)

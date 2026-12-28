@@ -100,3 +100,35 @@ def test_log_exception_writes_file(tmp_path, monkeypatch):
     poc.log_exception(ValueError, ValueError("boom"), None)
     content = (tmp_path / "err.log").read_text(encoding="utf-8")
     assert "ValueError: boom" in content
+
+
+def test_compute_window_size_fits_content():
+    width, height, x, y = poc.compute_window_size(540, 700, 1920, 1080)
+    assert width == 620
+    assert height == 720
+    assert x == 650
+    assert y == 120
+
+
+def test_compute_window_size_limited_by_screen():
+    width, height, x, y = poc.compute_window_size(900, 1200, 800, 600)
+    assert width <= 720
+    assert height <= 480
+    assert x >= 0 and y >= 0
+
+
+def test_compute_window_size_minimums():
+    width, height, _, _ = poc.compute_window_size(100, 100, 1920, 1080)
+    assert width == poc.MIN_WIDTH
+    assert height == poc.MIN_HEIGHT
+
+
+def test_build_setx_command():
+    assert poc.build_setx_command("MISTRAL_API_KEY", "sk-1") == [
+        "setx", "MISTRAL_API_KEY", "sk-1",
+    ]
+
+
+def test_save_api_key_persistent_off_windows(monkeypatch):
+    monkeypatch.setattr(poc, "IS_WINDOWS", False)
+    assert poc.save_api_key_persistent("MISTRAL_API_KEY", "sk-1") is False

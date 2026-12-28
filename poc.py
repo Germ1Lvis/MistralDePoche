@@ -2,11 +2,13 @@
 
 - capture de la sélection (Ctrl+C simulé sur Windows, presse-papier restauré),
   avec repli sur le contenu actuel du presse-papier
-- fenêtre de chat Tkinter toujours au-dessus, avec ligne d'état au démarrage
-  (backend effectif, clé API / Ollama détecté, entrée de menu contextuel)
+- fenêtre de chat Tkinter toujours au-dessus, dimensionnée au contenu requis
+  (boutons Envoyer / Copier la réponse / Appliquer visibles à la taille de base)
 - streaming vers l'API Mistral (MISTRAL_API_KEY) ou Ollama local en repli ;
   toute erreur (réseau comprise) est affichée dans la discussion
 - bouton « Copier la réponse »
+- installation assistée d'Ollama proposée (chaque étape validée explicitement)
+- clé API : saisie en session, avec option d'enregistrement setx (Windows)
 
 Hors périmètre POC (à ajuster plus tard) : choix d'agent, prompts contextuels
 par application, injection dans la sélection.
@@ -16,8 +18,10 @@ Usage : MistralDePoche-POC.exe [--text "..."] [--no-capture] [--install-menu]
 
 import argparse
 import os
+import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, scrolledtext
@@ -25,6 +29,7 @@ from tkinter import messagebox, scrolledtext
 import requests
 
 from context_menu import COMMAND_KEY, MENU_KEY, MENU_LABEL
+from mistraldepoche import ollama_setup
 from mistraldepoche.backends import chat
 from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
 from mistraldepoche.config import load_config, mistral_api_key, resolve_backend
@@ -39,6 +44,9 @@ MODEL_CLOUD = "mistral-small-latest"
 BG = "#f4f0fa"
 ACCENT = "#fb5607"
 BG_DARK = "#e6e0ef"
+
+MIN_WIDTH = 620
+MIN_HEIGHT = 480
 
 
 def poc_model(config: dict, backend: str) -> str:
@@ -72,7 +80,7 @@ def backend_hint(backend: str, config: dict, reachable: bool = True) -> str:
         return ""
     if not reachable:
         return (
-            "Ollama indisponible : lancez Ollama (ollama pull mistral:7b) "
+            "Ollama indisponible : installez-le (bouton « Installer Ollama... » ou ollama.com) "
             "ou définissez MISTRAL_API_KEY."
         )
     return ""
@@ -87,6 +95,35 @@ def apply_api_key(config: dict, key: str) -> str:
     if key:
         os.environ[env_name] = key
     return resolve_backend(config)
+
+
+def compute_window_size(req_width: int, req_height: int, screen_w: int, screen_h: int):
+    """Taille et position de la fenêtre : assez grande pour tout le contenu requis.
+
+    Corrige la fenêtre fixe 560x560 qui coupait les boutons du bas (Envoyer,
+    Copier la réponse, Appliquer) selon le contenu et le DPI Windows.
+    """
+    width = min(max(req_width + 20, MIN_WIDTH), max(MIN_WIDTH, screen_w - 80))
+    height = min(max(req_height + 20, MIN_HEIGHT), max(MIN_HEIGHT, screen_h - 120))
+    x = max(0, (screen_w - width) // 2)
+    y = max(0, (screen_h - height) // 3)
+    return width, height, x, y
+
+
+def build_setx_command(env_name: str, key: str) -> list:
+    """Commande setx : enregistre la clé dans l'environnement utilisateur Windows."""
+    return ["setx", env_name, key]
+
+
+def save_api_key_persistent(env_name: str, key: str) -> bool:
+    """Enregistre la clé via setx (registre utilisateur) ; False hors Windows ou en échec."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        proc = subprocess.run(build_setx_command(env_name, key), capture_output=True, text=True)
+    except OSError:
+        return False
+    return proc.returncode == 0
 
 
 VK_CONTROL = 0x11
@@ -273,20 +310,34 @@ class ChatPoc(tk.Tk):
                 top, text="Installer dans le menu contextuel",
                 command=self._install_menu, relief="groove", cursor="hand2",
             ).pack(side="left")
+        # Bouton d'installation assistée d'Ollama : affiché seulement si le
+        # diagnostic de démarrage ne détecte ni serveur ni installation.
+        self.install_ollama_btn = tk.Button(
+            top, text="Installer Ollama...",
+            command=self._offer_ollama_install, relief="groove", cursor="hand2",
+        )
 
         if not mistral_api_key(self.config):
             self.key_frame = tk.Frame(self, bg=BG)
             self.key_frame.pack(fill="x", padx=12, pady=(0, 4))
+            key_row = tk.Frame(self.key_frame, bg=BG)
+            key_row.pack(fill="x")
             tk.Label(
-                self.key_frame, bg=BG, fg="#666",
+                key_row, bg=BG, fg="#666",
                 text="Clé API Mistral (session uniquement, non enregistrée) :",
             ).pack(side="left")
-            self.key_entry = tk.Entry(self.key_frame, show="*", width=32)
+            self.key_entry = tk.Entry(key_row, show="*", width=24)
             self.key_entry.pack(side="left", padx=(6, 6))
             tk.Button(
-                self.key_frame, text="Appliquer", command=self._apply_key,
+                key_row, text="Appliquer", command=self._apply_key,
                 relief="groove", cursor="hand2",
             ).pack(side="left")
+            self.save_key_var = tk.BooleanVar(value=False)
+            tk.Checkbutton(
+                self.key_frame,
+                text="Enregistrer pour les prochains lancements (setx, registre utilisateur)",
+                variable=self.save_key_var, bg=BG, anchor="w",
+            ).pack(fill="x", anchor="w")
 
         self.ctx_frame = tk.LabelFrame(self, text="Texte sélectionné", bg=BG, fg="#555")
         self.ctx_text = scrolledtext.ScrolledText(self.ctx_frame, height=5, wrap="word", relief="flat")
@@ -327,10 +378,12 @@ class ChatPoc(tk.Tk):
 
     def _center_and_show(self):
         self.update_idletasks()
-        width, height = 560, 560
-        sw = self.winfo_screenwidth()
-        sh = self.winfo_screenheight()
-        self.geometry(f"{width}x{height}+{(sw - width) // 2}+{(sh - height) // 3}")
+        width, height, x, y = compute_window_size(
+            self.winfo_reqwidth(), self.winfo_reqheight(),
+            self.winfo_screenwidth(), self.winfo_screenheight(),
+        )
+        self.geometry(f"{width}x{height}+{x}+{y}")
+        self.minsize(MIN_WIDTH, MIN_HEIGHT)
         self.deiconify()
 
     def _status_check(self):
@@ -355,6 +408,9 @@ class ChatPoc(tk.Tk):
             lines.append(
                 f"Backend : Ollama local — {'détecté' if reachable else 'NON détecté'} ({base})."
             )
+            if not reachable and not ollama_setup.is_installed():
+                lines.append("Ollama n'est pas installé sur ce PC (bouton « Installer Ollama... »).")
+                self.after(0, lambda: self.install_ollama_btn.pack(side="left", padx=(6, 0)))
         hint = backend_hint(self.backend, self.config, reachable)
         if hint:
             lines.append(hint)
@@ -362,6 +418,105 @@ class ChatPoc(tk.Tk):
             lines.append("Menu contextuel : non installé (ou mauvais chemin) — lancer avec --install-menu.")
         for line in lines:
             self.after(0, lambda text=line: self._append(text + "\n", "meta"))
+
+    def _refresh_status(self):
+        """Relance le diagnostic de démarrage (après installation d'Ollama p. ex.)."""
+        self.backend = resolve_backend(self.config)
+        self._set_backend_label()
+        self.install_ollama_btn.pack_forget()
+        threading.Thread(target=self._status_check, daemon=True).start()
+
+    def _offer_ollama_install(self):
+        """Installation assistée d'Ollama : chaque étape demande une validation explicite."""
+        confirm = messagebox.askyesno(
+            "MistralDePoche",
+            "Installer Ollama maintenant ?\n\n"
+            "Étapes proposées :\n"
+            "1. Téléchargement de l'installateur officiel depuis ollama.com\n"
+            "2. Installation silencieuse sur ce PC\n"
+            "3. Proposition de télécharger le modèle (environ 4,5 Go)\n\n"
+            "Ollama fait tourner les discussions en local ; cet installateur\n"
+            "est le seul téléchargement effectué.",
+        )
+        if not confirm:
+            return
+        threading.Thread(target=self._install_ollama_worker, daemon=True).start()
+
+    def _install_ollama_worker(self):
+        def log(text):
+            self.after(0, lambda t=text: self._append(t + "\n", "meta"))
+
+        try:
+            import tempfile
+
+            log("Téléchargement de l'installateur Ollama...")
+            dest = Path(tempfile.gettempdir()) / "OllamaSetup.exe"
+            with requests.get(ollama_setup.INSTALLER_URL, stream=True, timeout=30) as response:
+                response.raise_for_status()
+                total = int(response.headers.get("Content-Length") or 0)
+                done = 0
+                last_tenth = -1
+                with open(dest, "wb") as f:
+                    for chunk in response.iter_content(chunk_size=1 << 20):
+                        f.write(chunk)
+                        done += len(chunk)
+                        if total:
+                            tenth = done * 10 // total
+                            if tenth != last_tenth:
+                                log(f"  Téléchargement : {min(100, tenth * 10)} %")
+                                last_tenth = tenth
+            log("Installation silencieuse d'Ollama...")
+            if not ollama_setup.run_installer(str(dest)):
+                log("Échec de l'installation d'Ollama (l'installateur a signalé une erreur).")
+                return
+            exe = ollama_setup.ollama_executable()
+            if not exe:
+                log("Ollama installé mais ollama.exe introuvable ; relancez l'application.")
+                return
+            log(f"Ollama installé : {exe}")
+            base = self.config.get("ollama_base_url", "http://localhost:11434").rstrip("/")
+            try:
+                reachable = requests.get(f"{base}/api/tags", timeout=3).status_code == 200
+            except requests.RequestException:
+                reachable = False
+            if not reachable:
+                subprocess.Popen(
+                    [exe, "serve"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                time.sleep(3)
+            self.after(0, self._ask_pull_model)
+        except Exception as exc:
+            log(f"Installation interrompue : {exc}")
+
+    def _ask_pull_model(self):
+        model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+        if not messagebox.askyesno(
+            "MistralDePoche",
+            f"Télécharger maintenant le modèle {model} (environ 4,5 Go) ?\n\n"
+            f"Sans modèle, Ollama ne peut pas répondre. Il peut aussi être\n"
+            f"téléchargé plus tard avec : ollama pull {model}",
+        ):
+            self._append(
+                f"(Modèle non téléchargé : lancez « ollama pull {model} » quand vous voudrez)\n",
+                "meta",
+            )
+            self._refresh_status()
+            return
+        threading.Thread(target=self._pull_model_worker, daemon=True).start()
+
+    def _pull_model_worker(self):
+        def log(text):
+            self.after(0, lambda t=text: self._append(t + "\n", "meta"))
+
+        model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+        log(f"Téléchargement du modèle {model} (peut être long)...")
+        if ollama_setup.pull_model(model):
+            log(f"Modèle {model} prêt ✔ Ollama est opérationnel en local.")
+        else:
+            log(f"Échec du téléchargement du modèle {model} (ollama pull).")
+        self.after(0, self._refresh_status)
 
     def _set_backend_label(self):
         text = {
@@ -380,10 +535,17 @@ class ChatPoc(tk.Tk):
         key = self.key_entry.get().strip()
         if not key:
             return
+        note = ""
+        if getattr(self, "save_key_var", None) and self.save_key_var.get():
+            env_name = self.config.get("mistral_api_key_env", "MISTRAL_API_KEY")
+            if save_api_key_persistent(env_name, key):
+                note = f" (enregistrée pour les prochains lancements via setx {env_name})"
+            else:
+                note = " (échec setx : clé conservée pour cette session uniquement)"
         self.backend = apply_api_key(self.config, key)
         self._set_backend_label()
         self.key_frame.pack_forget()
-        self._append(f"Clé appliquée pour cette session → backend : {self.backend}\n", "meta")
+        self._append(f"Clé appliquée pour cette session → backend : {self.backend}{note}\n", "meta")
 
     def on_hotkey(self):
         text = get_selected_text() or clipboard_text()

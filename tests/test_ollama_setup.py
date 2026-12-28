@@ -1,0 +1,43 @@
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from mistraldepoche import ollama_setup
+
+
+def test_build_install_command():
+    assert ollama_setup.build_install_command("C:/tmp/OllamaSetup.exe") == [
+        "C:/tmp/OllamaSetup.exe",
+        "/SILENT",
+    ]
+
+
+def test_not_installed_when_absent(monkeypatch, tmp_path):
+    monkeypatch.setattr(ollama_setup.shutil, "which", lambda name: None)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert ollama_setup.ollama_executable() == ""
+    assert ollama_setup.is_installed() is False
+
+
+def test_build_pull_command(monkeypatch):
+    monkeypatch.setattr(ollama_setup, "ollama_executable", lambda: "C:/ollama/ollama.exe")
+    assert ollama_setup.build_pull_command("mistral:7b") == [
+        "C:/ollama/ollama.exe", "pull", "mistral:7b",
+    ]
+    assert ollama_setup.build_pull_command() == [
+        "C:/ollama/ollama.exe", "pull", ollama_setup.MODEL_DEFAULT,
+    ]
+
+
+def test_build_pull_command_raises_without_exe(monkeypatch):
+    monkeypatch.setattr(ollama_setup, "ollama_executable", lambda: "")
+    with pytest.raises(RuntimeError):
+        ollama_setup.build_pull_command()
+
+
+def test_build_serve_command(monkeypatch):
+    monkeypatch.setattr(ollama_setup, "ollama_executable", lambda: "C:/ollama/ollama.exe")
+    assert ollama_setup.build_serve_command() == ["C:/ollama/ollama.exe", "serve"]
