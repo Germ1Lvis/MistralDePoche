@@ -690,3 +690,26 @@ def test_build_vision_messages_french_head_and_tail():
     assert content.startswith("Réponds uniquement en français.")
     assert content.endswith("(Réponse attendue en français, courte et factuelle.)")
     assert "Que vois-tu ?" in content
+
+
+def test_debug_trace_writes_log(tmp_path, monkeypatch):
+    """Retour terrain 29/12 : le log de debogage doit ecrire chaque
+    action de capture, pour diagnostiquer avec Germain."""
+    log = tmp_path / "MistralDePoche.debug.log"
+    monkeypatch.setattr(poc, "_debug_log_path", lambda: log)
+    poc._debug_trace("essai de trace")
+    content = log.read_text(encoding="utf-8")
+    assert "essai de trace" in content
+    assert poc.capture_mod.TRACE is poc._debug_trace, (
+        "la trace de capture doit etre branchee sur le log de l'app"
+    )
+
+
+def test_on_hotkey_traces_attempts():
+    """Chaque Ctrl+Alt+M doit etre logge (reussite comme echec), et
+    l'echec doit indiquer le chemin du log."""
+    source = inspect.getsource(poc.ChatPoc.on_hotkey)
+    assert "_debug_trace" in source, "chaque tentative doit etre tracee"
+    assert "_debug_log_path()" in source, (
+        "le message d'echec doit pointer vers le log de debogage"
+    )

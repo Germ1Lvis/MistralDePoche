@@ -41,6 +41,7 @@ import requests
 from context_menu import COMMAND_KEY, MENU_KEY, MENU_LABEL
 from mistraldepoche import ollama_setup
 from mistraldepoche.backends import chat
+from mistraldepoche import capture as capture_mod
 from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
 from mistraldepoche.config import load_config, mistral_api_key, resolve_backend
 
@@ -480,6 +481,33 @@ def start_global_hotkey(app):
     return state
 
 
+def _debug_log_path() -> Path:
+    """Log de débogage (retour terrain 29/12) : suit chaque étape de la
+    capture (raccourci, presse-papiers, Ctrl+C simulé) pour diagnostiquer
+    les pannes « aucune sélection détectée ». À côté de l'exe, repli
+    %TEMP%. Fichier texte pur, supprimable à tout moment."""
+    if getattr(sys, "frozen", False):
+        try:
+            return Path(sys.executable).with_name("MistralDePoche.debug.log")
+        except OSError:
+            pass
+    import tempfile
+
+    return Path(tempfile.gettempdir()) / "MistralDePoche.debug.log"
+
+
+def _debug_trace(message: str) -> None:
+    try:
+        with open(_debug_log_path(), "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except OSError:
+        pass
+
+
+# Brancher la trace de capture.py sur notre log (voir capture.TRACE).
+capture_mod.TRACE = _debug_trace
+
+
 def _error_log_path() -> Path:
     if getattr(sys, "frozen", False):
         try:
@@ -601,8 +629,13 @@ class ChatPoc(tk.Tk):
 
         def report():
             installed = bool(self._hotkey and self._hotkey.get("installed"))
+            method = (self._hotkey or {}).get("method", "")
+            error = (self._hotkey or {}).get("error", "")
+            _debug_trace(
+                f"raccourci au démarrage : actif={installed}, "
+                f"méthode={method or '?'}, erreur={error or 'aucune'}"
+            )
             if installed:
-                method = (self._hotkey or {}).get("method", "")
                 self._append(
                     "Raccourci global Ctrl+Alt+M actif ✔ "
                     f"(via {method or 'Windows'} ; "
@@ -610,7 +643,6 @@ class ChatPoc(tk.Tk):
                     "meta",
                 )
             else:
-                error = (self._hotkey or {}).get("error", "")
                 detail = f" : {error}" if error else ""
                 self._append(
                     f"⚠ Raccourci Ctrl+Alt+M NON actif{detail}\n", "error",
@@ -950,14 +982,22 @@ class ChatPoc(tk.Tk):
         self._append(f"Clé appliquée pour cette session → backend : {self.backend}{note}\n", "meta")
 
     def on_hotkey(self):
-        text = get_selected_text() or clipboard_text()
+        _debug_trace("Ctrl+Alt+M : raccourci reçu")
+        captured = get_selected_text()
+        fallback = clipboard_text() if not captured else ""
+        _debug_trace(
+            f"Ctrl+Alt+M : sélection capturée = {len(captured)} car., "
+            f"repli presse-papiers = {len(fallback)} car."
+        )
+        text = captured or fallback
         if not text:
             self._append(
                 "(Ctrl+Alt+M : aucune sélection détectée. Sélectionne du TEXTE "
                 "dans une application (navigateur, Word, éditeur...), puis "
                 "Ctrl+Alt+M : l'app copie la sélection elle-même, pas besoin de "
                 "faire Ctrl+C avant. Les fichiers de l'Explorateur passent par "
-                "le clic droit, pas par le raccourci.)\n",
+                "le clic droit, pas par le raccourci. Détails de chaque essai "
+                f"dans le log de débogage : {_debug_log_path()})\n",
                 "meta",
             )
             return

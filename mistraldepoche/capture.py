@@ -15,6 +15,47 @@ if IS_WINDOWS:
     CF_UNICODETEXT = 13
     GMEM_MOVEABLE = 0x0002
 
+    def _setup_prototypes() -> None:
+        """Prototypes 64 bits corrects pour le presse-papiers.
+
+        Sans eux, ctypes tronque les handles et pointeurs (HGLOBAL,
+        GlobalLock) sur 32 bits : sur un process 64 bits la lecture du
+        presse-papiers renvoie n'importe quoi ou rien (retour terrain
+        29/12 : « aucune sélection détectée » même après un Ctrl+C
+        manuel, dans toutes les applications).
+        """
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        user32.OpenClipboard.restype = ctypes.c_int
+        user32.GetClipboardData.argtypes = [ctypes.c_uint]
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        user32.CloseClipboard.restype = ctypes.c_int
+        user32.EmptyClipboard.restype = ctypes.c_int
+        user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        user32.SetClipboardData.restype = ctypes.c_void_p
+        kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+
+    _setup_prototypes()
+
+
+# Trace de débogage (retour terrain 29/12) : poc.py installe ici un
+# callable qui écrit chaque étape de la capture dans un log temporaire.
+TRACE = None
+
+
+def _trace(message: str) -> None:
+    if TRACE:
+        try:
+            TRACE(message)
+        except Exception:
+            pass
+
 
 def _copy_shortcut() -> str:
     return "{ctrl}c"
@@ -23,14 +64,17 @@ def _copy_shortcut() -> str:
 def _windows_get_clipboard() -> str:
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
-    if not user32.OpenClipboard(0):
+    if not user32.OpenClipboard(None):
+        _trace("presse-papiers : OpenClipboard refusé (occupé par une autre fenêtre)")
         return ""
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
         if not handle:
+            _trace("presse-papiers : aucun texte (CF_UNICODETEXT absent : fichiers, image... ?)")
             return ""
         locked = kernel32.GlobalLock(handle)
         if not locked:
+            _trace("presse-papiers : GlobalLock refusé")
             return ""
         try:
             return ctypes.c_wchar_p(locked).value or ""
@@ -115,11 +159,15 @@ def get_selected_text() -> str:
     """
     if not IS_WINDOWS:
         return _pyperclip_paste()
+    _trace("capture : attente relâche Ctrl/Alt")
     _windows_wait_modifiers_released()
     before = _windows_get_clipboard()
+    _trace(f"capture : presse-papiers avant = {len(before)} car.")
     _windows_send_ctrl_c()
     selected = _windows_get_clipboard()
+    _trace(f"capture : presse-papiers après Ctrl+C simulé = {len(selected)} car.")
     if before and selected == before:
+        _trace("capture : presse-papiers inchangé (rien de nouveau copié)")
         return ""
     if before:
         _windows_set_clipboard(before)

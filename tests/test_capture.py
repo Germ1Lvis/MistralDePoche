@@ -41,3 +41,32 @@ def test_capture_waits_for_modifier_release():
     helper = inspect.getsource(capture)
     assert "GetAsyncKeyState" in helper, "polling de l'etat physique des touches"
     assert "0x11" in helper and "0x12" in helper, "VK_CONTROL et VK_MENU"
+
+
+def test_clipboard_prototypes_are_64bit_safe():
+    """Retour terrain 29/12 : sans argtypes/restype explicites, ctypes
+    tronque les handles presse-papiers sur 32 bits -> lecture vide ou
+    fausse sur un process 64 bits. Les prototypes doivent etre poses."""
+    import inspect
+
+    source = inspect.getsource(capture)
+    assert "GetClipboardData.restype" in source, (
+        "GetClipboardData doit declarer restype c_void_p (handle 64 bits)"
+    )
+    assert "GlobalLock.restype" in source, (
+        "GlobalLock doit declarer restype c_void_p (pointeur 64 bits)"
+    )
+    assert "OpenClipboard.argtypes" in source
+    assert source.count("c_void_p") >= 4
+
+
+def test_capture_has_trace_hook():
+    """Le log de debogage (retour terrain 29/12) doit suivre chaque etape
+    de la capture : le hook TRACE doit exister et etre appele."""
+    import inspect
+
+    assert capture.TRACE is None, "TRACE est None par defaut (pas de log)"
+    source = inspect.getsource(capture.get_selected_text)
+    assert "_trace(" in source, "la capture doit tracer ses etapes"
+    helper = inspect.getsource(capture._windows_get_clipboard)
+    assert "_trace(" in helper, "les echecs presse-papiers doivent etre traces"
