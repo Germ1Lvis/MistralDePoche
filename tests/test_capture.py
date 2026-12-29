@@ -65,7 +65,11 @@ def test_capture_has_trace_hook():
     de la capture : le hook TRACE doit exister et etre appele."""
     import inspect
 
-    assert capture.TRACE is None, "TRACE est None par defaut (pas de log)"
+    # Le defaut du module se verifie dans la SOURCE, pas a l'execution :
+    # sous le vrai pytest, la collecte importe test_poc.py (donc poc.py,
+    # qui branche capture.TRACE sur son log) AVANT de lancer ce test.
+    source_mod = inspect.getsource(capture)
+    assert "\nTRACE = None" in source_mod, "TRACE est None par defaut (pas de log)"
     source = inspect.getsource(capture.get_selected_text)
     assert "_trace(" in source, "la capture doit tracer ses etapes"
     helper = inspect.getsource(capture._windows_get_clipboard)
