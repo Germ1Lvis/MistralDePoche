@@ -94,7 +94,18 @@ def build_vision_messages(user_text: str, images: list = None) -> list:
     gros, impossible avec 8 Go de RAM.
     """
     messages = [{"role": "system", "content": SYSTEM_PROMPT_VISION}]
-    user_message = {"role": "user", "content": "Réponds en français.\n" + user_text}
+    # Consigne de langue en TÊTE et en QUEUE de la question (retour terrain :
+    # moondream 1,8 Md glisse en anglais malgré une consigne unique ; la
+    # répétition en tête + queue améliore nettement le suivi, sans garantir
+    # à 100 % avec un si petit modèle).
+    user_message = {
+        "role": "user",
+        "content": (
+            "Réponds uniquement en français.\n"
+            + user_text
+            + "\n\n(Réponse attendue en français, courte et factuelle.)"
+        ),
+    }
     if images:
         user_message["images"] = list(images)
     messages.append(user_message)
@@ -941,7 +952,14 @@ class ChatPoc(tk.Tk):
     def on_hotkey(self):
         text = get_selected_text() or clipboard_text()
         if not text:
-            self._append("(Ctrl+Alt+M : aucune sélection détectée)\n", "meta")
+            self._append(
+                "(Ctrl+Alt+M : aucune sélection détectée. Sélectionne du TEXTE "
+                "dans une application (navigateur, Word, éditeur...), puis "
+                "Ctrl+Alt+M : l'app copie la sélection elle-même, pas besoin de "
+                "faire Ctrl+C avant. Les fichiers de l'Explorateur passent par "
+                "le clic droit, pas par le raccourci.)\n",
+                "meta",
+            )
             return
         self.selected_text = text
         self.ctx_frame.pack(fill="x", padx=12, pady=4)

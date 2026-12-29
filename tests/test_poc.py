@@ -670,3 +670,23 @@ def test_image_suffixes_cover_common_formats():
     assert ".heic" not in poc.IMAGE_SUFFIXES, (
         "HEIC n'est pas lisible par Pillow sans plugin : garder le refus clair"
     )
+
+
+def test_on_hotkey_empty_message_is_actionnable():
+    """« Aucune selection detectee » seul ne dit pas quoi faire : le
+    message doit expliquer le geste attendu (retour terrain 29/12)."""
+    source = inspect.getsource(poc.ChatPoc.on_hotkey)
+    assert "Sélectionne du TEXTE" in source or "pas besoin" in source, (
+        "le message doit expliquer : selectionner du texte, l'app copie seule"
+    )
+
+
+def test_build_vision_messages_french_head_and_tail():
+    """Retour terrain 29/12 : moondream glisse en anglais malgre la
+    consigne de tete seule. La consigne doit encadrer la question
+    (tete ET queue), les petits modèles suivent mieux la fin."""
+    messages = poc.build_vision_messages("Que vois-tu ?", ["abc123"])
+    content = messages[-1]["content"]
+    assert content.startswith("Réponds uniquement en français.")
+    assert content.endswith("(Réponse attendue en français, courte et factuelle.)")
+    assert "Que vois-tu ?" in content

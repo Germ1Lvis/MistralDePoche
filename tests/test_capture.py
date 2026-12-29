@@ -25,3 +25,19 @@ def test_detect_app_context():
     assert capture.detect_app_context("Rapport final - Word") == "word"
     assert capture.detect_app_context("Mozilla Firefox") == "browser"
     assert capture.detect_app_context("quelque chose") == "other"
+
+
+def test_capture_waits_for_modifier_release():
+    """Retour terrain 29/12 : Ctrl+Alt+M declenche la capture alors que
+    Ctrl et Alt sont encore tenus -> le Ctrl+C simule part comme
+    Ctrl+Alt+C -> « aucune selection detectee » systematique. La capture
+    doit attendre la relache physique des modifieurs avant de copier."""
+    import inspect
+
+    source = inspect.getsource(capture.get_selected_text)
+    assert "_windows_wait_modifiers_released" in source, (
+        "get_selected_text doit attendre la relache de Ctrl/Alt avant le Ctrl+C"
+    )
+    helper = inspect.getsource(capture)
+    assert "GetAsyncKeyState" in helper, "polling de l'etat physique des touches"
+    assert "0x11" in helper and "0x12" in helper, "VK_CONTROL et VK_MENU"

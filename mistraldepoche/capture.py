@@ -64,6 +64,28 @@ def _windows_set_clipboard(text: str) -> None:
         user32.CloseClipboard()
 
 
+def _windows_wait_modifiers_released(timeout: float = 2.0) -> None:
+    """Attend la relâche physique de Ctrl et Alt.
+
+    Indispensable après un raccourci global (Ctrl+Alt+M) : au déclenchement
+    l'utilisateur tient encore Ctrl et Alt, et le Ctrl+C simulé partirait
+    comme Ctrl+Alt+C, qui ne copie rien dans la plupart des applications
+    (retour terrain : « aucune sélection détectée » systématique).
+    """
+    if not IS_WINDOWS:
+        return
+    import time
+
+    user32 = ctypes.windll.user32
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        ctrl = user32.GetAsyncKeyState(0x11) & 0x8000
+        alt = user32.GetAsyncKeyState(0x12) & 0x8000
+        if not ctrl and not alt:
+            break
+        time.sleep(0.02)
+
+
 def _windows_send_ctrl_c() -> None:
     import time
 
@@ -93,6 +115,7 @@ def get_selected_text() -> str:
     """
     if not IS_WINDOWS:
         return _pyperclip_paste()
+    _windows_wait_modifiers_released()
     before = _windows_get_clipboard()
     _windows_send_ctrl_c()
     selected = _windows_get_clipboard()
