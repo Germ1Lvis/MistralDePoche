@@ -619,3 +619,30 @@ def test_app_name_and_version():
     assert "MistralDePoche-POC" not in main_source, (
         "le nom d'epoque POC ne doit plus apparaitre dans poc.py"
     )
+
+
+def test_hotkey_prefers_registerhotkey_with_fallback():
+    """Retour terrain lot 1 : SetWindowsHookExW refuse par Windows
+    (antivirus, exe non signe). RegisterHotKey, l'API officielle des
+    raccourcis globaux, doit etre tentee en PREMIER ; le hook clavier
+    reste en repli ; l'erreur finale doit contenir les deux codes."""
+    source = inspect.getsource(poc.start_global_hotkey)
+    assert "RegisterHotKey" in source, (
+        "RegisterHotKey doit etre la methode principale du raccourci global"
+    )
+    assert "WM_HOTKEY" in source, (
+        "WM_HOTKEY doit etre traite dans la boucle de messages du thread"
+    )
+    assert "SetWindowsHookExW" in source, (
+        "le hook clavier bas niveau reste en repli si RegisterHotKey echoue"
+    )
+    assert "get_last_error" in source, (
+        "les codes d'erreur Windows exacts doivent etre remontes"
+    )
+
+
+def test_hotkey_constants_windows():
+    """Verrouille les constantes du raccourci (WM_HOTKEY, modifieurs)."""
+    assert poc.WM_HOTKEY == 0x0312
+    assert poc.MOD_ALT == 0x0001
+    assert poc.MOD_CONTROL == 0x0002

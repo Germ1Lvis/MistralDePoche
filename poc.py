@@ -220,6 +220,14 @@ WM_KEYDOWN = 0x0100
 # pas WM_KEYDOWN : Ctrl+Alt+M n'etait jamais vu (retour terrain lot 1).
 WM_SYSKEYDOWN = 0x0104
 WH_KEYBOARD_LL = 13
+# RegisterHotKey : API officielle des raccourcis globaux (méthode
+# principale ; le hook clavier reste en repli). Retour terrain lot 1 :
+# SetWindowsHookExW refusé par Windows (antivirus et hooks d'exe non
+# signé), RegisterHotKey passe car c'est l'API standard des raccourcis.
+WM_HOTKEY = 0x0312
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+HOTKEY_ID = 1
 
 
 def read_file_text(path: str, max_chars: int = 60000) -> tuple:
@@ -355,13 +363,14 @@ def clipboard_image_b64(max_side: int = 1024) -> tuple:
 
 
 def start_global_hotkey(app):
-    """Raccourci global Ctrl+Alt+M (Windows, hook clavier bas niveau via ctypes).
+    """Raccourci global Ctrl+Alt+M (Windows, via ctypes).
 
-    Le hook vit dans un thread dédié avec sa propre boucle de messages
-    Windows : c'est la condition pour que Windows livre les événements du
-    hook, indépendamment de la boucle Tk. Le callback appelle app.on_hotkey
-    via app.after(). Retourne l'état à garder en vie (avec la clé
-    "installed"), ou None hors Windows.
+    Méthode principale : RegisterHotKey, l'API officielle des raccourcis
+    globaux. Repli : hook clavier bas niveau (WH_KEYBOARD_LL). Les deux
+    vivent dans un thread dédié avec sa propre boucle de messages
+    Windows. Le callback / WM_HOTKEY appelle app.on_hotkey via
+    app.after(). Retourne l'état à garder en vie (avec les clés
+    "installed", "method", "error"), ou None hors Windows.
     """
     if not IS_WINDOWS:
         return None
@@ -382,8 +391,8 @@ def start_global_hotkey(app):
             ("dwExtraInfo", ULONG_PTR),
         ]
 
-    user32 = ctypes.windll.user32
-    state = {"hook": None, "proc": None, "installed": False, "error": ""}
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    state = {"hook": None, "proc": None, "installed": False, "method": "", "error": ""}
 
     def callback(code, wParam, lParam):
         try:
@@ -407,19 +416,51 @@ def start_global_hotkey(app):
     )(callback)
 
     def runner():
+        # Méthode 1 : RegisterHotKey. WM_HOTKEY arrive dans la boucle de
+        # messages du thread. C'est l'API standard des raccourcis globaux :
+        # pas de surveillance de toutes les touches, donc pas de raison
+        # pour un antivirus de la bloquer.
+        registered = False
+        hotkey_err = 0
         try:
-            hmod = ctypes.windll.kernel32.GetModuleHandleW(None)
-            state["hook"] = user32.SetWindowsHookExW(WH_KEYBOARD_LL, state["proc"], hmod, 0)
+            registered = bool(
+                user32.RegisterHotKey(None, HOTKEY_ID, MOD_CONTROL | MOD_ALT, VK_M)
+            )
+            if registered:
+                state["installed"] = True
+                state["method"] = "RegisterHotKey"
+            else:
+                hotkey_err = ctypes.get_last_error()
         except Exception as exc:
-            state["error"] = str(exc)
+            state["error"] = f"RegisterHotKey : {exc}"
             return
-        if not state["hook"]:
-            state["error"] = "SetWindowsHookExW a échoué (hook refusé par Windows)"
-            return
-        state["installed"] = True
+        if not registered:
+            # Méthode 2 (repli) : hook clavier bas niveau. Souvent refusé
+            # par Windows/antivirus pour un exe non signé (retour terrain).
+            try:
+                hmod = ctypes.windll.kernel32.GetModuleHandleW(None)
+                state["hook"] = user32.SetWindowsHookExW(
+                    WH_KEYBOARD_LL, state["proc"], hmod, 0
+                )
+            except Exception as exc:
+                state["error"] = f"RegisterHotKey (erreur {hotkey_err}) puis hook : {exc}"
+                return
+            if not state["hook"]:
+                hook_err = ctypes.get_last_error()
+                state["error"] = (
+                    f"RegisterHotKey a échoué (erreur Windows {hotkey_err}) et "
+                    f"SetWindowsHookExW a échoué (erreur Windows {hook_err} ; "
+                    "les antivirus bloquent souvent les hooks clavier des "
+                    "exes non signés, vérifie la protection en temps réel)"
+                )
+                return
+            state["installed"] = True
+            state["method"] = "hook clavier"
         msg = wintypes.MSG()
-        # Boucle de messages : tant qu'elle vit, le hook reçoit les touches.
+        # Boucle de messages : tant qu'elle vit, le raccourci vit.
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            if registered and msg.message == WM_HOTKEY:
+                app.after(0, app.on_hotkey)
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
 
@@ -550,9 +591,11 @@ class ChatPoc(tk.Tk):
         def report():
             installed = bool(self._hotkey and self._hotkey.get("installed"))
             if installed:
+                method = (self._hotkey or {}).get("method", "")
                 self._append(
                     "Raccourci global Ctrl+Alt+M actif ✔ "
-                    "(sélectionne du texte n'importe où, puis Ctrl+Alt+M)\n",
+                    f"(via {method or 'Windows'} ; "
+                    "sélectionne du texte n'importe où, puis Ctrl+Alt+M)\n",
                     "meta",
                 )
             else:
