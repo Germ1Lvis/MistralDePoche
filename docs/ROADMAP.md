@@ -120,6 +120,12 @@ Concrètement, pour toi, chaque item :
   (position du curseur, mise en forme conservée).
 - **Extension navigateur** : bouton MistralDePoche dans le navigateur pour
   discuter de la page courante. Lot isolé, à cadrer seul.
+- **E13 - Version portable clé USB (priorité basse)** : l'exe, la version
+  zip d'Ollama et les modèles vivent sur la clé (OLLAMA_MODELS pointé sur
+  la clé), aucun écriture registre (pas de menu contextuel, clé API en
+  session). Transportable partout ; la RAM de la machine hôte reste le
+  plafond ; voir E13a/b/c dans EXIGENCES.md pour le découpage et les
+  limites honnêtes (vitesse USB, SmartScreen, licences).
 - **Suite E07 si besoin confirmé** : si la bibliothèque de V1.3 montre ses
   limites, sélection de passages pertinents (RAG local léger) au lieu de
   fichiers entiers.

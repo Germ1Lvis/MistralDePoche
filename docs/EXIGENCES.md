@@ -18,6 +18,7 @@ La roadmap (docs/ROADMAP.md) organise ces exigences en jalons.
 | E10 | Dictée vocale des consignes | Très basse | Forte | V3.0 ou plus tard |
 | E11 | Paramètres de l'application : choix/mise à jour des modèles selon le PC, thème clair/sombre, limites machine | Moyenne | Mixte (voir détail) | V1.2 puis V1.5 |
 | E12 | Accueillir des copies de skills Mistral (SKILL.md) et les mettre à jour quand ils évoluent | Moyenne-haute | Faible-moyenne (texte, standard ouvert) | V1.3 |
+| E13 | Version vraiment portable (clé USB) : l'exe et éventuellement Ollama + modèles vivent sur la clé, aucune écriture registre | Basse | Moyenne (Ollama zip officiel + OLLAMA_MODELS) | V2.0 |
 
 ## Précisions par exigence
 
@@ -144,6 +145,56 @@ Synergie : E12a généralise le « choix de l'agent dans l'exe » du pool
 (les agents JSON actuels = un cas particulier de skill).
 Placé en V1.3 (Bibliothèque locale : documents + skills) ; E12a seul peut
 avancer en V1.2 si Germain le veut (c'est petit).
+
+### E13 : version vraiment portable (clé USB)
+
+Demande du 29/12, priorité basse : « avoir une version vraiment portable
+(un peu dégradée si on ne peut pas intégrer de clé registre), je crois que
+ça nécessitera d'embarquer les modèles IA... c'est réaliste de demander ça ? »
+
+Réponse : OUI, réaliste, et sans embarquer les modèles DANS l'exécutable.
+Faits vérifiés (docs Ollama + retours d'expérience) : Ollama distribue une
+version zip officielle sans installation (`ollama-windows-amd64.zip`,
+ollama.exe + dossier lib, « allows for embedding Ollama in existing
+applications »), la variable d'environnement `OLLAMA_MODELS` définit où
+vivent les modèles, et l'exécutable PyInstaller de MistralDePoche tourne
+tel quel depuis une clé USB. Découpage :
+
+- **E13a - Profil portable de l'app (faisable à 100 %, petit)** : quand
+  un fichier marqueur accompagne l'exe (ou détection clé USB), l'app ne
+  propose ni n'écrit jamais dans le registre : pas d'entrée de menu
+  contextuel (HKCU), pas de `setx` pour la clé API (session uniquement) ;
+  log et fichiers annexes restent à côté de l'exe (déjà le cas).
+  Dégradation assumée : pas de menu clic droit, clé API à ressaisir à
+  chaque session ; le raccourci Ctrl+Alt+M et le cloud fonctionnent.
+- **E13b - Ollama embarqué sur la clé (faisable à 100 %)** : détection
+  d'`ollama.exe` et d'un dossier `models/` à côté de l'exe (version zip
+  officielle) ; l'app lance le serveur local avec `OLLAMA_MODELS` pointé
+  sur la clé, sans installation ni droits admin ; gestion du cas « un
+  Ollama est déjà installé sur la machine hôte » (utiliser le sien ou le
+  nôtre, éviter le double serveur).
+- **E13c - Préparation de la clé (faisable)** : assistant ou script :
+  copier l'exe, extraire le zip Ollama, télécharger les modèles
+  directement sur la clé (gemma3:1b ~0,8 Go, moondream ~1,7 Go,
+  ~2,5 Go au total ; une clé de 16 Go suffit largement).
+
+Honnêteté sur les limites :
+- **Vitesse** : charger un modèle depuis une clé USB 2 lente prend des
+  dizaines de secondes ; sur une clé USB 3 ou un SSD portable, c'est
+  presque comme un disque. Une fois chargé, le modèle tourne en RAM :
+  la vitesse de réponse ne dépend plus de la clé.
+- **La RAM de la machine hôte reste le vrai plafond** : la clé rend le
+  transport des modèles portable, pas la puissance de la machine qui
+  les accueille (une machine à 4 Go restera limitée).
+- **Machines étrangères** : exe non signé lancé depuis une clé →
+  avertissement SmartScreen/antivirus probable à la première ouverture ;
+  sur les PC verrouillés, le repli = mode cloud avec clé saisie en
+  session.
+- **Licences** : usage personnel sur sa propre clé = sans problème ;
+  diffuser publiquement un pack exe + modèles exigerait de vérifier la
+  licence de chaque modèle embarqué.
+Placé en V2.0 (Assistant de poste), priorité basse ; E13a seul est petit
+et peut avancer en V1.5 si le besoin surgit.
 
 ## Pool d'exigences déjà connues (à replacer dans les jalons)
 
