@@ -646,3 +646,27 @@ def test_hotkey_constants_windows():
     assert poc.WM_HOTKEY == 0x0312
     assert poc.MOD_ALT == 0x0001
     assert poc.MOD_CONTROL == 0x0002
+
+
+def test_main_routes_image_files_to_read_image_b64():
+    """Retour terrain 29/12 : clic droit Explorateur sur une image ->
+    « type non lu ». Le chemin fichier (menu contextuel, ligne de
+    commande) doit router les images vers read_image_b64 et les
+    attacher, pas vers read_file_text."""
+    source = inspect.getsource(poc.main)
+    assert "IMAGE_SUFFIXES" in source and "read_image_b64" in source, (
+        "main() doit router les fichiers image vers read_image_b64"
+    )
+    assert "_attach_image" in source, (
+        "une image passee en argument doit etre attachee a la conversation"
+    )
+
+
+def test_image_suffixes_cover_common_formats():
+    """.jfif/.gif/.tiff sont lus par Pillow : le refuser etait un faux
+    negatif (retour terrain : « il ne reconnaît plus les formats »)."""
+    for suffix in [".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif", ".tif", ".tiff", ".jfif"]:
+        assert suffix in poc.IMAGE_SUFFIXES
+    assert ".heic" not in poc.IMAGE_SUFFIXES, (
+        "HEIC n'est pas lisible par Pillow sans plugin : garder le refus clair"
+    )

@@ -293,7 +293,7 @@ def read_file_text(path: str, max_chars: int = 60000) -> tuple:
     return text, ""
 
 
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif", ".tif", ".tiff", ".jfif"}
 
 
 def read_image_b64(path: str, max_side: int = 1024) -> tuple:
@@ -1009,7 +1009,7 @@ class ChatPoc(tk.Tk):
             title="Joindre un fichier",
             filetypes=[
                 ("Texte et pdf", "*.txt *.md *.pdf *.docx *.py *.json *.csv *.log"),
-                ("Images", "*.png *.jpg *.jpeg *.bmp *.webp"),
+                ("Images", "*.png *.jpg *.jpeg *.bmp *.webp *.gif *.tif *.tiff *.jfif"),
                 ("Tous les fichiers", "*.*"),
             ],
         )
@@ -1250,12 +1250,23 @@ def main() -> int:
                 messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
         return rc
     file_text = ""
+    file_image_b64 = ""
     if args.file:
-        file_text, file_error = read_file_text(args.file)
+        if Path(args.file).suffix.lower() in IMAGE_SUFFIXES:
+            # Clic droit Explorateur sur une image : même chemin que les
+            # boutons « Joindre un fichier » et « Coller une image »
+            # (retour terrain : ce chemin refusait les images, seul le
+            # routage texte existait).
+            file_image_b64, file_error = read_image_b64(args.file)
+        else:
+            file_text, file_error = read_file_text(args.file)
         if file_error:
             print(f"Fichier non lu : {file_error}")
     if args.text is not None:
         selected = args.text
+    elif file_image_b64:
+        # Une image n'est pas du texte : pas de capture du presse-papiers.
+        selected = ""
     elif args.file and file_text:
         selected = file_text
     elif args.no_capture:
@@ -1264,6 +1275,8 @@ def main() -> int:
         selected = get_selected_text() or clipboard_text()
 
     app = ChatPoc(selected_text=selected, use_hotkey=not args.no_hotkey)
+    if file_image_b64:
+        app._attach_image(Path(args.file).name, file_image_b64)
     app.mainloop()
     return 0
 
