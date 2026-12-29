@@ -449,8 +449,17 @@ def start_global_hotkey(app):
         if not registered:
             # Méthode 2 (repli) : hook clavier bas niveau. Souvent refusé
             # par Windows/antivirus pour un exe non signé (retour terrain).
+            # Prototypes 64 bits (revue QA lot 1) : HMODULE est une vraie
+            # adresse 64 bits, le restype par défaut (int 32 bits) le
+            # tronquerait, même classe de bug que le presse-papiers
+            # (retour terrain 29/12). HHOOK est un handle USER garanti
+            # 32 bits par Windows, mais on pose le restype par uniformité.
             try:
-                hmod = ctypes.windll.kernel32.GetModuleHandleW(None)
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+                kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+                user32.SetWindowsHookExW.restype = ctypes.c_void_p
+                hmod = kernel32.GetModuleHandleW(None)
                 state["hook"] = user32.SetWindowsHookExW(
                     WH_KEYBOARD_LL, state["proc"], hmod, 0
                 )

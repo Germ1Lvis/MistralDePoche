@@ -713,3 +713,18 @@ def test_on_hotkey_traces_attempts():
     assert "_debug_log_path()" in source, (
         "le message d'echec doit pointer vers le log de debogage"
     )
+
+
+def test_hotkey_hook_prototypes_64bit_safe():
+    """Revue QA lot 1 : GetModuleHandleW renvoie un HMODULE, vraie
+    adresse 64 bits. Sans restype explicite, ctypes le tronque sur 32
+    bits (meme classe de bug que le presse-papiers, retour terrain
+    29/12). Le repli hook LL doit poser ses prototypes."""
+    source = inspect.getsource(poc)
+    assert "GetModuleHandleW.restype" in source, (
+        "GetModuleHandleW doit declarer restype c_void_p (HMODULE 64 bits)"
+    )
+    assert "GetModuleHandleW.argtypes" in source
+    assert "SetWindowsHookExW.restype" in source, (
+        "SetWindowsHookExW doit declarer restype c_void_p (HHOOK)"
+    )
