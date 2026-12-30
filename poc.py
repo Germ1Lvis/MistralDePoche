@@ -283,7 +283,15 @@ def save_api_key_persistent(env_name: str, key: str) -> bool:
     if not IS_WINDOWS:
         return False
     try:
-        proc = subprocess.run(build_setx_command(env_name, key), capture_output=True, text=True)
+        # Retour terrain 31/12 : setx sort son message en code page OEM
+        # (cp850 : « SUCCÈS » contient le byte 0x90), que le décodage texte
+        # par défaut (cp1252) refuse → UnicodeDecodeError dans le thread de
+        # lecture du subprocess → app figée. errors="replace" suffit : seul
+        # le code retour compte.
+        proc = subprocess.run(
+            build_setx_command(env_name, key),
+            capture_output=True, text=True, errors="replace",
+        )
     except OSError:
         return False
     return proc.returncode == 0

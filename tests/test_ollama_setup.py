@@ -66,3 +66,17 @@ def test_build_rm_command_raises_without_exe(monkeypatch):
     monkeypatch.setattr(ollama_setup, "ollama_executable", lambda: "")
     with pytest.raises(RuntimeError):
         ollama_setup.build_rm_command("gemma3:1b")
+
+
+def test_subprocess_text_calls_decode_fault_tolerant():
+    """Non-regression freeze 31/12 : les commandes Windows (installateur,
+    ollama pull/rm) sortent en code page OEM que cp1252 refuse sur les
+    accents -> UnicodeDecodeError dans le thread de lecture. Tout appel
+    texte capture doit decoder avec errors='replace'."""
+    import inspect
+
+    source = inspect.getsource(ollama_setup)
+    assert source.count("text=True") > 0, "les appels subprocess attendus sont la"
+    assert source.count("text=True") == source.count('errors="replace"'), (
+        "chaque subprocess.run en mode texte doit avoir errors='replace'"
+    )

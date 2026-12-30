@@ -1084,3 +1084,15 @@ def test_models_panel_settings_section():
     assert "ButtonRelease-1" in source, "persistance au relâchement, pas à chaque tick"
     assert "keep_alive" in source, "menu keep_alive Ollama"
     assert "save_config" in source, "réglages persistés en config.json"
+
+
+def test_setx_survives_oem_output():
+    """Non-regression freeze 31/12 : setx sort en code page OEM (cp850,
+    « SUCCÈS » = byte 0x90) que le decodage texte cp1252 refuse ->
+    UnicodeDecodeError dans le thread de lecture du subprocess, app figee.
+    Le decodage doit etre tolerant ( errors='replace' )."""
+    source = inspect.getsource(poc.save_api_key_persistent)
+    assert 'errors="replace"' in source, (
+        "save_api_key_persistent doit decoder la sortie setx avec"
+        " errors='replace' ( retour terrain 31/12 )"
+    )
