@@ -19,6 +19,17 @@ class BackendError(RuntimeError):
     pass
 
 
+# S5 (ADR-10) : keep_alive Ollama. Le modèle reste chargé en RAM entre
+# deux questions (réponse plus rapide au 2e message). -1 = toujours.
+KEEP_ALIVE_PAYLOADS = {"5m": "5m", "30m": "30m", "always": -1}
+
+
+def ollama_keep_alive(config: dict):
+    """Valeur keep_alive à envoyer dans le payload Ollama, ou None si le
+    réglage est inconnu (Ollama appliquera alors son propre défaut)."""
+    return KEEP_ALIVE_PAYLOADS.get(config.get("keep_alive", "5m"))
+
+
 def strip_images(messages: list) -> list:
     """Retire le champ 'images' de chaque message (garde-fou cloud).
 
@@ -108,6 +119,9 @@ def chat_ollama(
     payload = {"model": model, "messages": messages, "stream": True}
     if temperature is not None:
         payload["options"] = {"temperature": temperature}
+    keep_alive = ollama_keep_alive(config)
+    if keep_alive is not None:
+        payload["keep_alive"] = keep_alive
 
     response = _post_stream(
         f"{base_url}/api/chat",

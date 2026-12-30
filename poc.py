@@ -134,10 +134,12 @@ def build_vision_messages(user_text: str, images: list = None) -> list:
 def translate_vision_reply(config: dict, text: str) -> tuple:
     """Traduit en français la réponse (anglaise) du modèle vision.
 
-    Relais local (retour terrain 30/12) : moondream décrit en anglais, le
-    petit modèle de chat local (gemma3:1b) traduit. La description d'une
-    image est une donnée locale : elle ne part JAMAIS vers le cloud, le
-    relais appelle donc directement le backend Ollama. Retourne
+    Relais local (retour terrain 30/12) : le modèle vision décrit en
+    anglais, le modèle de TRADUCTION local traduit (S4, ADR-9 : rôle
+    dédié, repli sur le modèle de chat ; l'architecture anglais + relais
+    est conservée quel que soit le modèle vision, E11a). La description
+    d'une image est une donnée locale : elle ne part JAMAIS vers le cloud,
+    le relais appelle donc directement le backend Ollama. Retourne
     (traduction, erreur), l'erreur vaut '' quand tout va bien.
     """
     system = (
@@ -185,8 +187,15 @@ def empty_reply_notice(has_images: bool) -> str:
     )
 
 
+def effective_system_prompt(config: dict) -> str:
+    """Prompt système actif (S5, ADR-10) : édition utilisateur via les
+    réglages, repli sur le défaut si vide."""
+    return (config.get("system_prompt_custom") or "").strip() or SYSTEM_PROMPT
+
+
 def build_messages(
-    selected_text: str, history: list, user_text: str, images: list = None
+    selected_text: str, history: list, user_text: str, images: list = None,
+    system_prompt: str = None,
 ) -> list:
     """Construit la liste de messages envoyée au backend.
 
@@ -195,11 +204,13 @@ def build_messages(
     message "system" séparé : le contexte serait silencieusement perdu et
     le modèle répondrait comme s'il n'avait rien reçu (retour terrain n°7).
 
+    system_prompt : prompt actif (S5, ADR-10), défaut SYSTEM_PROMPT.
+
     Les images (base64) ne sont attachées qu'au DERNIER message user : le
     format est celui de l'API Ollama (champ "images" par message). Elles ne
     partent jamais vers le cloud (voir backends.strip_images).
     """
-    system = SYSTEM_PROMPT
+    system = system_prompt or SYSTEM_PROMPT
     if selected_text:
         system += (
             "\n\nTexte joint par l'utilisateur (contexte de la discussion) :\n"
@@ -1300,6 +1311,10 @@ class ChatPoc(tk.Tk):
             except OSError as exc:
                 note = f" (échec de la sauvegarde en config : {exc})"
             label = dict(ROLE_LABELS)[key]
+            # QA S4 : les marqueurs ← rôles de la liste suivent le choix
+            # immédiatement (rebuild depuis la dernière liste connue),
+            # puis le message de confirmation remplace le compteur.
+            show_models(state["models"], "")
             status_label.config(text=f"Rôle {label} → {model}{note}")
 
         def rebuild_roles(models):
@@ -1334,6 +1349,92 @@ class ChatPoc(tk.Tk):
                         row, text=f"(actuel : {current}, absent)",
                         bg=BG, fg="#a33", anchor="w",
                     ).pack(side="left")
+
+        # --- Réglages S5 (ADR-10) : prompt système, température, keep_alive ---
+        settings_frame = tk.LabelFrame(panel, text="Réglages de réponse", bg=BG, fg="#555")
+        settings_frame.pack(fill="x", padx=10, pady=(0, 8))
+
+        def save_setting(message, **values):
+            self.config.update(values)
+            note = ""
+            try:
+                save_config(values)
+            except OSError as exc:
+                note = f" (échec de la sauvegarde en config : {exc})"
+            status_label.config(text=f"{message}{note}")
+
+        tk.Label(
+            settings_frame,
+            text="Prompt système (instruction permanente du modèle) :",
+            bg=BG, fg="#555", anchor="w",
+        ).pack(fill="x", padx=6)
+        prompt_text = tk.Text(settings_frame, height=4, wrap="word", relief="flat", bg="white")
+        prompt_text.pack(fill="x", padx=6, pady=(0, 4))
+        prompt_text.insert("1.0", effective_system_prompt(self.config))
+        prompt_row = tk.Frame(settings_frame, bg=BG)
+        prompt_row.pack(fill="x", padx=6, pady=(0, 6))
+
+        def save_prompt():
+            custom = prompt_text.get("1.0", "end").strip()
+            save_setting(
+                "Prompt système enregistré ✔" if custom else "Prompt par défaut rétabli ✔",
+                system_prompt_custom=custom,
+            )
+
+        def reset_prompt():
+            prompt_text.delete("1.0", "end")
+            prompt_text.insert("1.0", SYSTEM_PROMPT)
+            save_setting("Prompt par défaut rétabli ✔", system_prompt_custom="")
+
+        tk.Button(
+            prompt_row, text="💾 Enregistrer le prompt", command=save_prompt,
+            relief="groove", cursor="hand2",
+        ).pack(side="left")
+        tk.Button(
+            prompt_row, text="↩️ Prompt par défaut", command=reset_prompt,
+            relief="groove", cursor="hand2",
+        ).pack(side="left", padx=(6, 0))
+
+        temp_row = tk.Frame(settings_frame, bg=BG)
+        temp_row.pack(fill="x", padx=6)
+        tk.Label(
+            temp_row, text="Température (0 = précis, 1 = créatif) :",
+            bg=BG, fg="#555",
+        ).pack(side="left")
+        temp_scale = tk.Scale(
+            settings_frame, from_=0.0, to=1.0, resolution=0.1,
+            orient="horizontal", bg=BG, length=200,
+        )
+        current_temperature = self.config.get("temperature")
+        temp_scale.set(current_temperature if current_temperature is not None else 0.7)
+        temp_scale.pack(fill="x", padx=6)
+
+        def save_temperature(_event=None):
+            value = round(temp_scale.get(), 1)
+            save_setting(f"Température : {value}", temperature=value)
+
+        temp_scale.bind("<ButtonRelease-1>", save_temperature)
+
+        keep_row = tk.Frame(settings_frame, bg=BG)
+        keep_row.pack(fill="x", padx=6, pady=(0, 6))
+        tk.Label(
+            keep_row,
+            text="Garder le modèle en RAM (Ollama) :", bg=BG, fg="#555",
+        ).pack(side="left")
+        KEEP_ALIVE_LABELS = [("5m", "5 min"), ("30m", "30 min"), ("always", "toujours")]
+        keep_var = tk.StringVar(value=self.config.get("keep_alive") or "5m")
+
+        def persist_keep_alive():
+            save_setting(
+                f"Keep alive : {dict(KEEP_ALIVE_LABELS)[keep_var.get()]}",
+                keep_alive=keep_var.get(),
+            )
+
+        for value, label in KEEP_ALIVE_LABELS:
+            tk.Radiobutton(
+                keep_row, text=label, variable=keep_var, value=value,
+                command=persist_keep_alive, bg=BG, anchor="w",
+            ).pack(side="left", padx=(0, 8))
 
         refresh_models()
 
@@ -1548,7 +1649,10 @@ class ChatPoc(tk.Tk):
             # répondait en anglais).
             messages = build_vision_messages(user_text, images)
         else:
-            messages = build_messages(self.selected_text, self.history, user_text)
+            messages = build_messages(
+                self.selected_text, self.history, user_text,
+                system_prompt=effective_system_prompt(self.config),
+            )
         self.history.append({"role": "user", "content": user_text})
         self._append(f"{backend_badge(backend, model)}\n\n", "meta")
         self._append("✨ ", "assistant")
@@ -1570,6 +1674,209 @@ class ChatPoc(tk.Tk):
                     config=self.config,
                     model=model,
                     messages=messages,
+                    # S5 (ADR-10) : température choisie dans les réglages,
+                    # appliquée aux deux backends. None = défaut de l'API.
+                    temperature=self.config.get("temperature"),
+                    # Vision : pas de streaming. La réponse anglaise de
+                    # moondream n'est pas affichée telle quelle, elle
+                    # passe d'abord par le relais de traduction local.
+                    on_chunk=None if images else on_chunk,
+                )
+            except Exception as exc:
+                # exc est supprime par Python a la fin du bloc except : le
+                # message doit etre evalue ici, pas dans la lambda diferee.
+                message = f"\n⚠️ Erreur : {exc}\n\n"
+                self.after(0, self._clear_thinking)
+                self.after(0, lambda: self._append(message, "error"))
+                if is_model_missing_error(message, backend):
+                    # Ollama est là mais le modèle manque : proposer le
+                    # téléchargement (avec validation explicite). Le modèle
+                    # concerné est celui qui vient d'échouer (chat ou vision).
+                    self.after(0, lambda: self._ask_pull_model(model))
+                return
+            reply_text = reply.strip()
+            if reply_text and images:
+                # Relais de traduction local (retour terrain 30/12) :
+                # moondream répond en anglais, le petit modèle de chat
+                # local traduit. En cas d'échec de la traduction on
+                # affiche l'anglais plutôt que rien.
+                french, trad_error = translate_vision_reply(self.config, reply_text)
+                if french:
+                    reply_text = french
+                else:
+                    note = (
+                        f"(traduction locale impossible : {trad_error} ; "
+                        "réponse originale en anglais)\n"
+                    )
+                    self.after(0, lambda: self._append(note, "meta"))
+                    if is_model_missing_error(trad_error, "ollama"):
+                        trad_model = poc_model(self.config, "ollama")
+                        self.after(0, lambda: self._ask_pull_model(trad_model))
+            if reply_text:
+                self.history.append({"role": "assistant", "content": reply_text})
+                if images:
+                    # Rien n'a été streamé : afficher la traduction finale.
+                    self.after(0, self._clear_thinking)
+                    self.after(0, lambda: self._append(reply_text, "assistant"))
+            else:
+                # Réponse vide (retour terrain lot 1) : dire ce qui se passe
+                # au lieu d'un « Réponse terminée » seul, et ne pas polluer
+                # l'historique avec une réponse vide.
+                notice = empty_reply_notice(bool(images))
+                self.after(0, self._clear_thinking)
+                self.after(0, lambda: self._append(notice, "error"))
+            elapsed = time.time() - started
+            done = f"\n\n✅ Réponse terminée ({elapsed:.1f} s)\n\n"
+            if reply_text:
+                self.after(0, lambda: self._append("\n\n", "assistant"))
+            self.after(0, lambda: self._append(done, "meta"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _copy_last_reply(self):
+        last_assistant = next(
+            (m["content"] for m in reversed(self.history) if m["role"] == "assistant"),
+            "",
+        )
+        if not last_assistant:
+            self._append("(aucune réponse à copier pour l'instant)\n\n", "meta")
+            return
+        self.clipboard_clear()
+        self.clipboard_append(last_assistant)
+
+    def _new_conversation(self):
+        """Efface tout : historique, contexte, sélection et affichage."""
+        self.history.clear()
+        self.selected_text = ""
+        self.attached_images = []
+        self._refresh_images_label()
+        self.ctx_frame.pack_forget()
+        self.conversation.configure(state="normal")
+        self.conversation.delete("1.0", "end")
+        self.conversation.configure(state="disabled")
+        self._append("🧹 Nouvelle conversation (contexte et historique effacés)\n\n", "meta")
+        self.entry.focus_set()
+
+    def _forget_last(self):
+        """Retire le dernier échange de la mémoire du modèle.
+
+        Enlève la dernière question ET les réponses qui suivent. Le texte
+        reste affiché à l'écran, mais le modèle ne le recevra plus.
+        """
+        removed = 0
+        while self.history and self.history[-1]["role"] == "assistant":
+            self.history.pop()
+            removed += 1
+        if self.history and self.history[-1]["role"] == "user":
+            self.history.pop()
+            removed += 1
+        if removed == 0:
+            self._append("(rien à retirer : aucune question envoyée pour l'instant)\n\n", "meta")
+            return
+        self._append(
+            f"↩️ Dernier échange retiré de la mémoire du modèle ({removed} message(s)). "
+            "Le texte reste affiché ci-dessus, mais le modèle ne le verra plus.\n\n",
+            "meta",
+        )
+
+
+def main() -> int:
+    _install_error_logging()
+    parser = argparse.ArgumentParser(
+        description="MistralDePoche : discute avec Mistral du texte sélectionné."
+    )
+    parser.add_argument(
+        "--text", default=None,
+        help="Texte passé directement (sinon capture de la sélection).",
+    )
+    parser.add_argument(
+        "--no-capture", action="store_true",
+        help="Ne pas capturer la sélection (fenêtre de chat simple).",
+    )
+    parser.add_argument(
+        "--install-menu", action="store_true",
+        help="Installe l'entrée de menu contextuel Windows (HKCU) pointant vers cet exécutable, puis quitte.",
+    )
+    parser.add_argument(
+    def _append_thinking(self):
+        """Affiche « Je réfléchis... » à la fin de la discussion.
+
+        La position est mémorisée par une marque Tk pour pouvoir effacer
+        la ligne au premier mot de la réponse.
+        """
+        self.conversation.configure(state="normal")
+        self.conversation.mark_set("thinking", "end-1c")
+        self.conversation.mark_gravity("thinking", "left")
+        self.conversation.insert("end", "🧠 Je réfléchis...\n\n", "meta")
+        self.conversation.configure(state="disabled")
+        self.conversation.see("end")
+
+    def _clear_thinking(self):
+        """Retire l'indicateur « Je réfléchis... » (première réponse reçue)."""
+        self.conversation.configure(state="normal")
+        try:
+            self.conversation.delete("thinking", "end-1c")
+        except Exception:
+            pass
+        self.conversation.configure(state="disabled")
+
+    def _send(self):
+        user_text = self.entry.get("1.0", "end").strip()
+        if not user_text:
+            return
+        self.entry.delete("1.0", "end")
+        self._append(f"🧑 {user_text}\n\n", "user")
+        images = [img["b64"] for img in self.attached_images]
+        if images:
+            # Cadrage local-first : une image ne part JAMAIS en ligne.
+            # La requête est forcée sur Ollama avec le modèle vision local.
+            backend = "ollama"
+            model = poc_vision_model(self.config)
+            if self.backend != "ollama":
+                self._append(
+                    f"🖥️ Image jointe → analyse LOCALE avec {model} "
+                    "(vos images ne quittent jamais votre ordinateur).\n\n",
+                    "meta",
+                )
+            self.attached_images = []
+            self._refresh_images_label()
+        else:
+            backend = self.backend
+            model = poc_model(self.config, self.backend)
+        if images:
+            # Modèle vision minuscule (2K de contexte) : pas d'historique,
+            # consigne française explicite (retour terrain : moondream
+            # répondait en anglais).
+            messages = build_vision_messages(user_text, images)
+        else:
+            messages = build_messages(
+                self.selected_text, self.history, user_text,
+                system_prompt=effective_system_prompt(self.config),
+            )
+        self.history.append({"role": "user", "content": user_text})
+        self._append(f"{backend_badge(backend, model)}\n\n", "meta")
+        self._append("✨ ", "assistant")
+        self._append_thinking()
+        started = time.time()
+
+        first_token = {"seen": False}
+
+        def on_chunk(piece: str):
+            if not first_token["seen"]:
+                first_token["seen"] = True
+                self.after(0, self._clear_thinking)
+            self.after(0, lambda: self._append(piece, "assistant"))
+
+        def worker():
+            try:
+                reply = chat(
+                    backend=backend,
+                    config=self.config,
+                    model=model,
+                    messages=messages,
+                    # S5 (ADR-10) : température choisie dans les réglages,
+                    # appliquée aux deux backends. None = défaut de l'API.
+                    temperature=self.config.get("temperature"),
                     # Vision : pas de streaming. La réponse anglaise de
                     # moondream n'est pas affichée telle quelle, elle
                     # passe d'abord par le relais de traduction local.

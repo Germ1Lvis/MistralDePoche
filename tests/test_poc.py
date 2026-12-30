@@ -1033,3 +1033,52 @@ def test_models_panel_roles_persist_in_config():
     assert "ollama_translation_model_default" in source
     assert "save_config" in source, "le choix de rôle est persisté (comme S2)"
     assert "rebuild_roles" in source, "les radios suivent la liste installée"
+
+
+# --- V1.2 S5 (ADR-10) : réglages de réponse ---
+
+
+def test_effective_system_prompt_custom_and_default():
+    """S5 : prompt système éditable, repli sur le défaut si vide."""
+    assert poc.effective_system_prompt({"system_prompt_custom": "Tu es un pirate."}) == (
+        "Tu es un pirate."
+    )
+    assert poc.effective_system_prompt({}) == poc.SYSTEM_PROMPT
+    assert poc.effective_system_prompt({"system_prompt_custom": "   "}) == poc.SYSTEM_PROMPT
+
+
+def test_build_messages_uses_custom_system_prompt():
+    """S5 : le prompt édité remplace le défaut dans le message system."""
+    messages = poc.build_messages("", [], "Salut", system_prompt="Tu es un pirate.")
+    assert messages[0]["content"] == "Tu es un pirate."
+    default_messages = poc.build_messages("", [], "Salut")
+    assert default_messages[0]["content"] == poc.SYSTEM_PROMPT
+
+
+def test_send_applies_response_settings():
+    """S5 : _send doit passer le prompt effectif à build_messages et la
+    température configurée à chat (source-scan, conventions du lot 1)."""
+    send_source = inspect.getsource(poc.ChatPoc._send)
+    assert "effective_system_prompt" in send_source, "prompt actif envoyé au modèle"
+    assert "temperature" in send_source, "température des réglages appliquée"
+
+
+def test_default_config_declares_response_settings():
+    from mistraldepoche import config as config_mod
+
+    defaults = config_mod.DEFAULT_CONFIG
+    assert defaults["system_prompt_custom"] == ""
+    assert defaults["temperature"] is None, "None = défaut de l'API"
+    assert defaults["keep_alive"] == "5m"
+
+
+def test_models_panel_settings_section():
+    """S5 (ADR-10) : section Réglages dans le panneau : prompt éditable,
+    curseur de température (persisté au relâchement), keep_alive Ollama."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "Réglages de réponse" in source
+    assert "Enregistrer le prompt" in source and "Prompt par défaut" in source
+    assert "tk.Scale" in source, "curseur de température 0-1"
+    assert "ButtonRelease-1" in source, "persistance au relâchement, pas à chaque tick"
+    assert "keep_alive" in source, "menu keep_alive Ollama"
+    assert "save_config" in source, "réglages persistés en config.json"

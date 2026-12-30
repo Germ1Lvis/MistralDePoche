@@ -114,3 +114,34 @@ def test_strip_images_removes_images_field():
     )
     assert "images" not in stripped[0]
     assert messages[1]["images"] == ["abc123"], "la liste d'origine n'est pas modifiee"
+
+
+# --- V1.2 S5 (ADR-10) : keep_alive Ollama ---
+
+
+def test_ollama_keep_alive_payload_values():
+    """S5 : menu 5 min / 30 min / toujours ; -1 = garder toujours."""
+    assert backends.ollama_keep_alive({}) == "5m", "défaut : 5 minutes"
+    assert backends.ollama_keep_alive({"keep_alive": "30m"}) == "30m"
+    assert backends.ollama_keep_alive({"keep_alive": "always"}) == -1
+    assert backends.ollama_keep_alive({"keep_alive": "nimporte"}) is None, (
+        "valeur inconnue : None, Ollama applique son propre défaut"
+    )
+
+
+def test_chat_ollama_payload_contains_keep_alive(monkeypatch):
+    """S5 : le payload /api/chat embarque keep_alive (le modèle reste
+    chargé en RAM entre deux questions, réponse plus rapide au 2e message)."""
+    captured = {}
+
+    def fake_post_stream(url, headers, payload, timeout=None):
+        captured["payload"] = payload
+        return FakeResponse([], status_code=200)
+
+    monkeypatch.setattr(backends, "_post_stream", fake_post_stream)
+    backends.chat_ollama(
+        config={"keep_alive": "always"}, model="gemma3:1b", messages=[]
+    )
+    assert captured["payload"]["keep_alive"] == -1
+    backends.chat_ollama(config={"keep_alive": "30m"}, model="gemma3:1b", messages=[])
+    assert captured["payload"]["keep_alive"] == "30m"

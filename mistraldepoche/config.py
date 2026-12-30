@@ -19,6 +19,12 @@ DEFAULT_CONFIG = {
     # Dédié car le contexte d'une description d'image est petit : un gros
     # modèle de chat peut traduire sans coût RAM excessif (E11a).
     "ollama_translation_model_default": "gemma3:1b",
+    # S5 (ADR-10) : réglages de réponse. system_prompt_custom vide = prompt
+    # par défaut ; temperature None = valeur de l'API ; keep_alive Ollama
+    # (le modèle reste chargé en RAM entre deux questions).
+    "system_prompt_custom": "",
+    "temperature": None,
+    "keep_alive": "5m",
     "default_agent": "mistral_base",
 }
 
