@@ -63,6 +63,14 @@ def build_pull_command(model: str = MODEL_DEFAULT) -> list:
     return [exe, "pull", model]
 
 
+def build_rm_command(model: str) -> list:
+    """Commande de suppression d'un modèle téléchargé (ollama rm)."""
+    exe = ollama_executable()
+    if not exe:
+        raise RuntimeError("ollama.exe introuvable : installez Ollama d'abord")
+    return [exe, "rm", model]
+
+
 def build_serve_command() -> list:
     """Commande pour lancer le serveur Ollama (repli si non démarré par l'installeur)."""
     exe = ollama_executable()
@@ -73,7 +81,14 @@ def build_serve_command() -> list:
 
 def run_installer(installer_path: str) -> bool:
     """Lance l'installation silencieuse ; True si l'installateur sort sans erreur."""
-    proc = subprocess.run(build_install_command(installer_path), capture_output=True, text=True)
+    # Retour terrain 31/12 (freeze setx) : les commandes Windows sortent en
+    # code page OEM (cp850), que le décodage texte cp1252 refuse sur les
+    # accents → UnicodeDecodeError dans le thread de lecture. errors=
+    # "replace" suffit : seul le code retour compte.
+    proc = subprocess.run(
+        build_install_command(installer_path),
+        capture_output=True, text=True, errors="replace",
+    )
     return proc.returncode == 0
 
 
@@ -83,6 +98,19 @@ def pull_model(model: str = MODEL_DEFAULT) -> bool:
         build_pull_command(model),
         capture_output=True,
         text=True,
+        errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return proc.returncode == 0
+
+
+def rm_model(model: str) -> bool:
+    """Supprime le modèle du disque ; True si ollama rm sort sans erreur."""
+    proc = subprocess.run(
+        build_rm_command(model),
+        capture_output=True,
+        text=True,
+        errors="replace",
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return proc.returncode == 0

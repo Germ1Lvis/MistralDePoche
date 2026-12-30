@@ -7,13 +7,14 @@ Client Mistral portable en Python pour Windows : discute avec Mistral (ou tes ag
 - **Raccourci global Ctrl+Alt+M** : sélectionne du texte (navigateur, Word, PowerPoint, CATIA, n'importe quoi) → Ctrl+Alt+M → la fenêtre s'ouvre avec le texte en contexte. C'est **le** mécanisme pour le texte sélectionné ; son état (actif ou erreur) est affiché au démarrage.
 - **Menu contextuel de l'Explorateur** : clic droit sur un **fichier** (.txt, .md, .docx...) → « Discuter avec Mistral » → le contenu du fichier est chargé en contexte. Limite Windows : cette entrée n'apparaît que sur les fichiers de l'Explorateur, jamais sur du texte sélectionné dans une application.
 - **Bouton « 📂 Joindre un fichier »** : txt, md, pdf, docx, texte injecté dans la discussion ; images (png, jpg...) jointes à la question.
-- **Bouton « 📷 Coller une image »** : image du presse-papiers (capture d'écran, image copiée, fichier copié dans l'Explorateur), analysée en LOCAL par le modèle vision moondream (~1,7 Go). Les images ne partent jamais en ligne.
+- **Bouton « 📷 Coller une image »** : image du presse-papiers (capture d'écran, image copiée, fichier copié dans l'Explorateur), analysée en LOCAL par le modèle vision moondream (~1,7 Go). Les images ne partent jamais en ligne **sans validation explicite** : en mode CLOUD, l'app demande à chaque envoi si l'image peut partir en ligne (API Mistral) ; refuser = analyse locale.
 - **Gestion de la conversation** : « 🧹 Nouvelle conversation » efface tout (historique, contexte, affichage) ; « ↩️ Retirer le dernier échange » fait oublier au modèle la dernière question et sa réponse.
 - **Fenêtre de chat flottante** : une petite fenêtre toujours au-dessus qui s'ouvre avec le texte sélectionné en contexte
 - **Choix de l'agent** : menu déroulant pour choisir entre Mistral base ou tes agents personnalisés (prompts système définis dans `agents/`)
-- **Cloud ou local** :
-  - API Mistral (cloud) par défaut — réutilise les prompts système de tes agents Le Chat
-  - Fallback/repli automatique (ou forcé) sur **Ollama** en local (100 % offline, pour un PC avec GPU)
+- **Cloud ou local** (V1.2) :
+  - **LOCAL par défaut** (Ollama, 100 % offline) ; badge 🖥️ LOCAL / ☁️ CLOUD affiché avant chaque réponse
+  - Bascule par boutons explicites, le choix est persisté ; CLOUD grisé sans clé API, AUTO disponible via `config.json`
+- **Panneau « ⚙️ Paramètres »** (V1.2) : liste **en lecture seule** des modèles Ollama installés (rafraîchissable), RAM totale de la machine et recommandations par profil 4 / 8 / 16 Go (surchargeables) ; téléchargement via **liste de modèles proposés** et suppression avec confirmation explicite ; bouton **« 🧩 Préréglage conseillé »** qui pré-sélectionne les rôles du profil (choix **temporaire**, appliqué seulement au clic sur **« 💾 Enregistrer les rôles »**) ; radios **chat / vision / traduction** (le relais vision traduit via le modèle de traduction, l'architecture anglais + relais est conservée quel que soit le modèle vision) ; **réglages de réponse** : prompt système éditable, température (curseur 0-1, appliquée aux deux backends), keep_alive Ollama (5 min / 30 min / toujours : le modèle reste en RAM, réponse plus rapide au 2e message) ; **installation du menu contextuel Windows** (clic droit sur un fichier dans l'Explorateur)
 - **Streaming** : les réponses s'affichent au fil de l'eau
 - **Réponse injectable** : bouton pour copier la réponse, ou la coller directement à la place de la sélection (depuis la fenêtre)
 
@@ -79,19 +80,38 @@ Le dossier `agents/` livré contient des exemples : `mistral_base.json`, `redact
 
 Configuration (`config.json`, créé au premier lancement) :
 
+**Où vit `config.json` ?** (V1.2)
+
+- En exe : à côté de `MistralDePoche.exe` (esprit portable, clé USB friendly).
+- Si le dossier de l'exe n'est pas inscriptible (ex : `Program Files`) et qu'aucune config n'y existe déjà : repli vers `%APPDATA%\MistralDePoche\config.json`, puis le dossier utilisateur.
+- Une `config.json` déjà présente à côté de l'exe est toujours lue, même si le dossier est en lecture seule.
+- Absente ? Les défauts ci-dessous s'appliquent, rien à faire.
+- En script (repo cloné) : à la racine du projet.
+
 ```json
 {
-  "backend": "auto",
+  "backend": "ollama",
   "mistral_api_key_env": "MISTRAL_API_KEY",
   "mistral_base_url": "https://api.mistral.ai/v1",
   "ollama_base_url": "http://localhost:11434",
   "ollama_model_default": "gemma3:1b",
+  "ollama_vision_model_default": "moondream",
+  "ollama_translation_model_default": "gemma3:1b",
+  "system_prompt_custom": "",
+  "temperature": null,
+  "keep_alive": "5m",
   "default_agent": "mistral_base"
 }
 ```
 
-- `"backend": "auto"` → cloud si clé API présente, sinon local Ollama
-- `"backend": "mistral"` / `"backend": "ollama"` → force le mode
+**LOCAL ou CLOUD ?** (V1.2)
+
+- **LOCAL est le backend par défaut** : l'app discute via Ollama, rien ne part en ligne.
+- Deux boutons en haut de fenêtre : **🖥️ LOCAL** / **☁️ CLOUD** (grisé tant qu'aucune clé API n'est définie). Le clic bascule et **persiste le choix** dans `config.json`.
+- Chaque réponse est précédée d'une ligne meta : `→ 🖥️ LOCAL · gemma3:1b (Ollama)` ou `→ ☁️ CLOUD · mistral-small-latest (API Mistral)`.
+- Chaque requête envoyée en CLOUD affiche le rappel « vos requêtes partent en ligne » (y compris si l'app démarre directement en CLOUD). Pour une image jointe en mode CLOUD, l'app demande une validation explicite à chaque envoi : valider = l'image part en ligne (API Mistral), refuser = analyse locale.
+- `"backend": "auto"` reste possible (cloud dès qu'une clé est présente) en l'écrivant dans `config.json`.
+- `"backend": "mistral"` / `"backend": "ollama"` → force le mode.
 
 Pour le local : [installe Ollama](https://ollama.com) puis `ollama pull gemma3:1b`. Le défaut `gemma3:1b` ( environ 0,8 Go, environ 1,5 Go en RAM ) est choisi pour tenir sur un PC modeste ( 8 Go de RAM, navigateur ouvert ) tout en restant bon en français. Avec 16 Go de RAM ou plus, `mistral:7b` ( environ 4,5 Go ) offre une meilleure qualité : changer `ollama_model_default` dans `config.json` puis `ollama pull mistral:7b`.
 
@@ -148,7 +168,7 @@ Au démarrage, une ligne d'état indique le backend effectif (API Mistral avec/s
 
 Si Ollama n'est ni détecté ni installé, un bouton **« Installer Ollama... »** apparaît dans la fenêtre : l'installation assistée télécharge l'installateur officiel (ollama.com), l'installe silencieusement, démarre le serveur si besoin, puis propose le téléchargement du modèle ( défaut gemma3:1b, environ 0,8 Go ). Chaque étape demande une **validation explicite** : rien ne se télécharge ni ne s'installe sans clic. Pendant l'installation, la fenêtre de l'installateur s'affiche par-dessus (la fenêtre cède temporairement son premier plan). Si Ollama est détecté mais que le modèle n'est pas encore téléchargé, un bouton **« Télécharger le modèle... »** apparaît, et le premier envoi échoué (modèle introuvable) propose aussi le téléchargement.
 
-Depuis n'importe quelle application, le raccourci global **Ctrl+Alt+M** capture la sélection courante et met la fenêtre au premier plan avec le texte en contexte (`--no-hotkey` pour le désactiver). Le bouton **« 📂 Joindre un fichier »** charge le texte d'un fichier (txt, md, pdf via pypdf, py, json, csv, log, docx ; les fichiers plus longs que 60 000 caractères sont tronqués) ; le contenu joint est fusionné dans le message système de la requête (l'API Mistral ne tient pas compte d'un second message système séparé). Une image jointe (bouton 📂 ou **« 📷 Coller une image »**) est réduite à 1024 pixels puis envoyée en base64 au modèle vision local **moondream** via Ollama : conformément au cadrage local-first, les images sont analysées en LOCAL et ne quittent jamais l'ordinateur (garde-fou dans le code : le champ images est retiré de toute requête cloud). L'analyse d'image est une requête indépendante de l'historique (modèle très petit). moondream répond en anglais (sa langue naturelle : le forcer en français donnait des réponses vides), puis un **relais de traduction local** fait traduire la réponse par le petit modèle de chat local (gemma3:1b) : tout se passe sur la machine, la description ne part jamais en ligne. Si la traduction échoue, la réponse anglaise est affichée avec une note explicative. Si moondream n'est pas encore téléchargé, l'appli propose de le télécharger (environ 1,7 Go disque, environ 2,5 Go en RAM ; fermez Chrome si la RAM est juste). Un pdf scanné (sans texte) est refusé avec un message explicite (l'OCR n'est pas pris en charge). Les boutons **« 🧹 Nouvelle conversation »** (efface historique, contexte et affichage) et **« ↩️ Retirer le dernier échange »** (le modèle oublie la dernière question et sa réponse, le texte reste à l'écran) gèrent le contexte de discussion. On peut aussi lancer `MistralDePoche.exe chemin/vers/fichier.txt` directement. Si aucune clé API n'est définie, un champ permet de la saisir pour la session uniquement (jamais enregistrée dans un fichier) ; cocher **« Enregistrer pour les prochains lancements »** l'écrit via `setx` dans l'environnement utilisateur Windows (registre HKCU) pour la retrouver aux lancements suivants. La fenêtre est dimensionnée à son contenu requis : les boutons Envoyer, Copier la réponse et Appliquer restent visibles à la taille de base, quel que soit le DPI de Windows. En cas de crash de l'exe fenêtré, la traceback est écrite dans `MistralDePoche.error.log` (à côté de l'exe, repli `%TEMP%`) et affichée dans une boîte de dialogue — y compris pour les exceptions des callbacks Tk. L'artefact contient aussi `MistralDePoche-console.exe` (build console) : lancé depuis un terminal (`cmd`), il affiche la traceback directement. Enfin, chaque étape de la capture de sélection (raccourci Ctrl+Alt+M, état du presse-papiers, Ctrl+C simulé) est écrite dans `MistralDePoche.debug.log` (à côté de l'exe, repli `%TEMP%`) : ce log de débogage est un fichier texte pur, supprimable à tout moment, et le message « aucune sélection détectée » en indique le chemin ; il sert à diagnostiquer les pannes de capture en conditions réelles.
+Depuis n'importe quelle application, le raccourci global **Ctrl+Alt+M** capture la sélection courante et met la fenêtre au premier plan avec le texte en contexte (`--no-hotkey` pour le désactiver). Le bouton **« 📂 Joindre un fichier »** charge le texte d'un fichier (txt, md, pdf via pypdf, py, json, csv, log, docx ; les fichiers plus longs que 60 000 caractères sont tronqués) ; le contenu joint est fusionné dans le message système de la requête (l'API Mistral ne tient pas compte d'un second message système séparé). Une image jointe (bouton 📂 ou **« 📷 Coller une image »**) est réduite à 1024 pixels puis envoyée en base64 au modèle vision local **moondream** via Ollama : par défaut l'image est analysée en LOCAL et ne quitte jamais l'ordinateur (garde-fou dans le code : le champ images est retiré de toute requête cloud de chat). En mode CLOUD, l'app demande une validation explicite à chaque envoi : valider = l'image part en ligne pour être analysée par l'API Mistral (mistral-small-latest, réponse directement en français) ; refuser = analyse locale. L'analyse d'image est une requête indépendante de l'historique (modèle très petit). moondream répond en anglais (sa langue naturelle : le forcer en français donnait des réponses vides), puis un **relais de traduction local** fait traduire la réponse par le petit modèle de chat local (gemma3:1b) : tout se passe sur la machine, la description ne part jamais en ligne. Si la traduction échoue, la réponse anglaise est affichée avec une note explicative. Si moondream n'est pas encore téléchargé, l'appli propose de le télécharger (environ 1,7 Go disque, environ 2,5 Go en RAM ; fermez Chrome si la RAM est juste). Un pdf scanné (sans texte) est refusé avec un message explicite (l'OCR n'est pas pris en charge). Les boutons **« 🧹 Nouvelle conversation »** (efface historique, contexte et affichage) et **« ↩️ Retirer le dernier échange »** (le modèle oublie la dernière question et sa réponse, le texte reste à l'écran) gèrent le contexte de discussion. On peut aussi lancer `MistralDePoche.exe chemin/vers/fichier.txt` directement. Si aucune clé API n'est définie, un champ permet de la saisir pour la session uniquement (jamais enregistrée dans un fichier) ; cocher **« Enregistrer pour les prochains lancements »** l'écrit via `setx` dans l'environnement utilisateur Windows (registre HKCU) pour la retrouver aux lancements suivants. La fenêtre est dimensionnée à son contenu requis : les boutons Envoyer, Copier la réponse et Appliquer restent visibles à la taille de base, quel que soit le DPI de Windows. En cas de crash de l'exe fenêtré, la traceback est écrite dans `MistralDePoche.error.log` (à côté de l'exe, repli `%TEMP%`) et affichée dans une boîte de dialogue — y compris pour les exceptions des callbacks Tk. L'artefact contient aussi `MistralDePoche-console.exe` (build console) : lancé depuis un terminal (`cmd`), il affiche la traceback directement. Enfin, chaque étape de la capture de sélection (raccourci Ctrl+Alt+M, état du presse-papiers, Ctrl+C simulé) est écrite dans `MistralDePoche.debug.log` (à côté de l'exe, repli `%TEMP%`) : ce log de débogage est un fichier texte pur, supprimable à tout moment, et le message « aucune sélection détectée » en indique le chemin ; il sert à diagnostiquer les pannes de capture en conditions réelles.
 
 ## ⚠️ Sécurité
 

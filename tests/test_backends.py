@@ -114,3 +114,102 @@ def test_strip_images_removes_images_field():
     )
     assert "images" not in stripped[0]
     assert messages[1]["images"] == ["abc123"], "la liste d'origine n'est pas modifiee"
+
+
+# --- V1.2 S5 (ADR-10) : keep_alive Ollama ---
+
+
+def test_ollama_keep_alive_payload_values():
+    """S5 : menu 5 min / 30 min / toujours ; -1 = garder toujours."""
+    assert backends.ollama_keep_alive({}) == "5m", "défaut : 5 minutes"
+    assert backends.ollama_keep_alive({"keep_alive": "30m"}) == "30m"
+    assert backends.ollama_keep_alive({"keep_alive": "always"}) == -1
+    assert backends.ollama_keep_alive({"keep_alive": "nimporte"}) is None, (
+        "valeur inconnue : None, Ollama applique son propre défaut"
+    )
+
+
+def test_chat_ollama_payload_contains_keep_alive(monkeypatch):
+    """S5 : le payload /api/chat embarque keep_alive (le modèle reste
+    chargé en RAM entre deux questions, réponse plus rapide au 2e message)."""
+    captured = {}
+
+    def fake_post_stream(url, headers, payload, timeout=None):
+        captured["payload"] = payload
+        return FakeResponse([], status_code=200)
+
+    monkeypatch.setattr(backends, "_post_stream", fake_post_stream)
+    backends.chat_ollama(
+        config={"keep_alive": "always"}, model="gemma3:1b", messages=[]
+    )
+    assert captured["payload"]["keep_alive"] == -1
+    backends.chat_ollama(config={"keep_alive": "30m"}, model="gemma3:1b", messages=[])
+    assert captured["payload"]["keep_alive"] == "30m"
+
+
+# --- V1.2 S7 (décision Germain 31/12) : vision cloud validée explicitement ---
+
+
+class FakeJsonResponse:
+    def __init__(self, data, status_code=200, text=""):
+        self._data = data
+        self.status_code = status_code
+        self.text = text
+
+    def json(self):
+        return self._data
+
+
+def test_chat_mistral_vision_builds_multimodal_payload(monkeypatch):
+    """S7 : le payload vision cloud est multimodal (texte + image_url en
+    data URI base64 PNG), SANS streaming, et la réponse non-streamée est
+    lue depuis choices[0].message.content."""
+    captured = {}
+
+    def fake_post(url, headers, json, timeout):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["payload"] = json
+        return FakeJsonResponse(
+            {"choices": [{"message": {"content": "Un chat noir dort."}}]}
+        )
+
+    monkeypatch.setattr(backends.requests, "post", fake_post)
+    monkeypatch.setenv("MISTRAL_API_KEY", "k")
+    cfg = config.DEFAULT_CONFIG
+    result = backends.chat_mistral_vision(
+        cfg, "mistral-small-latest", "Décris cette image.", ["QUJD"]
+    )
+    assert result == "Un chat noir dort."
+    payload = captured["payload"]
+    assert payload["stream"] is False, "vision cloud : pas de streaming"
+    content = payload["messages"][0]["content"]
+    assert content[0] == {"type": "text", "text": "Décris cette image."}
+    assert content[1]["image_url"]["url"] == "data:image/png;base64,QUJD", (
+        "l'image part en data URI PNG base64"
+    )
+    assert captured["url"].endswith("/chat/completions")
+
+
+def test_chat_mistral_vision_without_key(monkeypatch):
+    """S7 : vision cloud sans clé API = BackendError explicite (jamais
+    d'envoi silencieux)."""
+    monkeypatch.delenv("MISTRAL_API_KEY", raising=False)
+    cfg = config.DEFAULT_CONFIG
+    with pytest.raises(backends.BackendError):
+        backends.chat_mistral_vision(cfg, "mistral-small-latest", "?", ["QUJD"])
+
+
+def test_chat_mistral_vision_http_error(monkeypatch):
+    """S7 : erreur HTTP remontée en BackendError avec le code."""
+    monkeypatch.setenv("MISTRAL_API_KEY", "k")
+
+    def fake_post(url, headers, json, timeout):
+        return FakeJsonResponse({}, status_code=401, text="unauthorized")
+
+    monkeypatch.setattr(backends.requests, "post", fake_post)
+    with pytest.raises(backends.BackendError) as excinfo:
+        backends.chat_mistral_vision(
+            config.DEFAULT_CONFIG, "mistral-small-latest", "?", ["QUJD"]
+        )
+    assert "401" in str(excinfo.value)

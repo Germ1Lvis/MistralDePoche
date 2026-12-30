@@ -66,6 +66,94 @@ pouvoir se rattacher à une entrée de ce document.
 - Justification : les tests pdf passent avec le vrai pypdf en CI (le
   harnais local utilise un stub, voir tests/stubs).
 
+## V1.2 - Lot 1 : Transparence (30/12/2026, validé par Germain)
+
+Objectif du lot : savoir à tout instant à qui l'on parle (LOCAL ou CLOUD),
+et le maîtriser. Décision produit structurante : **LOCAL est le backend
+par défaut** (cadrage E04 enfin appliqué ; le CLOUD se choisit par un clic
+explicite, persisté dans config.json).
+
+### ADR-7 : config.json à côté de l'exe
+- Décision : en mode exe (sys.frozen), `config.py` lit ET écrit
+  `config.json` dans le dossier de l'exécutable (`Path(sys.executable).parent`) ;
+  en mode script, inchangé (dossier du code). Repli si le dossier n'est pas
+  inscriptible : `%APPDATA%\MistralDePoche\config.json`.
+- Justification : découverte du 30/12, la config pointait vers un dossier
+  temporaire PyInstaller et le modèle vision était figé sur moondream dans
+  l'exe. Fondation de la version portable E13a (tout vit à côté de l'exe).
+- Alternative écartée : registre Windows (contrevient à E13), %APPDATA%
+  seul (contrevient à l'esprit portable).
+
+### ADR-8 : badge LOCAL/CLOUD par message + bascule explicite
+- Décision : chaque requête affiche une ligne meta AVANT la réponse :
+  « → 🖥️ LOCAL · <modèle> (Ollama) » ou « → ☁️ CLOUD · <modèle> (API
+  Mistral) ». Deux boutons en haut de fenêtre : 🖥️ LOCAL / ☁️ CLOUD (grisé
+  sans clé API). Le clic EST la validation exigée par le cadrage E04 ; le
+  choix est persisté dans config.json (`backend`). Le mode AUTO reste
+  disponible dans les réglages. Le rappel « vos requêtes partent en ligne »
+  s'affiche à CHAQUE requête envoyée en CLOUD, y compris au démarrage
+  direct en CLOUD (décision Germain 31/12).
+- Justification : l'état visible à CHAQUE message est la vraie
+  transparence ; les deux backends restent testables indépendamment.
+- Alternative écartée : badge décoratif détachable de la ScrolledText
+  (usine à gaz), bascule automatique (l'inverse de la transparence).
+
+### ADR-9 : panneau Modèles (fenêtre Tk Toplevel)
+- Décision : bouton ⚙️ ouvrant une fenêtre avec deux sections :
+  **Modèles** : liste des modèles installés via GET `/api/tags` (API
+  officielle Ollama, timeout court), rafraîchissable, en LECTURE SEULE
+  (S6) ; téléchargement via `ollama pull` (flux ollama_setup existant,
+  validation explicite) depuis une liste de modèles proposés, éditable
+  (S6) ; suppression via `ollama rm` (validation explicite) ; radios :
+  modèle de chat / modèle vision / modèle de traduction (le relais
+  vision), choix TEMPORAIRE (S6 : `pending_roles`), persisté uniquement
+  par le bouton « Enregistrer les rôles » ; bouton « Préréglage
+  conseillé » (S6) qui pré-sélectionne les rôles du profil machine.
+  Profil machine détecté via la RAM totale (`GlobalMemoryStatusEx`,
+  prototypes 64 bits posés, structure MEMORYSTATUSEX explicite) :
+  recommandations 4 / 8 / 16 Go affichées, profil surchargeable.
+  **Réglages** : voir ADR-10. **Menu contextuel Windows** (S6) : le
+  bouton d'installation vit dans le panneau, plus dans la barre
+  principale (retour terrain 31/12).
+- Justification : /api/tags = zéro dépendance, tout reste local ; le
+  profil machine rend les conseils honnêtes ( RAM totale, pas la RAM
+  libre ) ; l'architecture anglais + relais de traduction est conservée
+  quel que soit le modèle vision choisi (E11a précisé le 30/12) ;
+  l'utilisateur garde la maîtrise : rien n'est écrit dans config.json
+  sans un clic explicite (retour terrain 31/12).
+- Alternative écartée : parse de la sortie CLI (fragile), bibliothèque
+  ollama-python (dépendance inutile), persistance immédiate des radios
+  (rejetée en S6 : l'écriture config doit être explicite).
+
+### ADR-10 : réglages de réponse (E11d)
+- Décision : prompt système éditable (prérempli du défaut), température
+  (curseur 0-1, appliquée aux deux backends), keep_alive Ollama (menu :
+  5 min par défaut / 30 min / toujours : le modèle reste chargé en RAM
+  entre deux questions, réponse plus rapide au 2e message). Persistés
+  dans config.json (`system_prompt_custom`, `temperature`, `keep_alive`)
+  et appliqués dans `build_messages` / `chat_ollama` (options) /
+  `chat_mistral`.
+- Justification : shortlist E11d validée par Germain ; keep_alive élimine
+  le rechargement modèle à chaque question.
+- Alternative écartée : température par agent seulement (moins visible).
+
+### ADR-11 : vision cloud validée image par image (S7)
+- Décision : l'analyse d'image reste LOCALE par défaut (Ollama, moondream,
+  relais de traduction, E11a inchangé). En mode CLOUD, l'app demande à
+  CHAQUE envoi la validation explicite « votre image va partir en ligne »
+  : valider = analyse par l'API Mistral (`chat_mistral_vision`, format
+  multimodal Chat Completions, image PNG base64 en data URI, pas de
+  streaming, réponse directement en français, pas de relais) ; refuser =
+  analyse locale, comme avant. Aucune image ne part en ligne sans ce clic
+  (décision Germain 31/12 : l'utilisateur maîtrise quand ses données
+  sortent, il valide au moment de l'invite).
+- Justification : cohérent avec le rappel « vos requêtes partent en
+  ligne » de S2 ; le garde-fou strip_images reste en place pour le chat
+  texte (une image ne peut partir QUE via la validation explicite).
+- Alternative écartée : upload systématique en mode CLOUD (rejeté :
+  validation par image exigée), configuration « vision cloud » persistée
+  (écartée : la validation doit rester au moment de l'envoi).
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

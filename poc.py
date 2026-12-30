@@ -34,16 +34,18 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, scrolledtext
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import requests
 
 from context_menu import COMMAND_KEY, MENU_KEY, MENU_LABEL
 from mistraldepoche import ollama_setup
-from mistraldepoche.backends import chat, chat_ollama
+from mistraldepoche.backends import chat, chat_mistral_vision, chat_ollama
 from mistraldepoche import capture as capture_mod
 from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
-from mistraldepoche.config import load_config, mistral_api_key, resolve_backend
+from mistraldepoche.config import load_config, mistral_api_key, resolve_backend, save_config
+from mistraldepoche.ollama_models import fetch_installed_models
+from mistraldepoche import system_info
 
 # Version affichée dans le titre de la fenêtre (V1.1 = lecture riche).
 APP_VERSION = "1.1"
@@ -63,6 +65,61 @@ SYSTEM_PROMPT_VISION = (
 
 MODEL_CLOUD = "mistral-small-latest"
 
+# V1.2 Transparence (ADR-8) : libellés et rappel CLOUD, affiché à chaque
+# requête qui part en ligne (décision Germain 31/12).
+BACKEND_LABELS = {
+    "ollama": "🖥️ LOCAL (Ollama)",
+    "mistral": "☁️ CLOUD (API Mistral)",
+}
+
+# S7 : les images jointes peuvent partir en ligne APRES validation
+# explicite (popup à chaque envoi) ; le rappel ne doit plus dire
+# qu'elles restent en LOCAL (retour terrain 31/12).
+CLOUD_ONLINE_NOTICE = (
+    "⚠️ Mode CLOUD : vos requêtes partent en ligne (API Mistral). "
+    "Une image jointe ne part qu'après votre validation explicite."
+)
+
+# V1.2 S6 (retour terrain 31/12) : catalogue de téléchargement proposé dans
+# le panneau Modèles (le champ libre était un piège à fautes de frappe).
+# Les modèles cités sont ceux documentés dans les recommandations
+# (system_info.RECOMMENDATIONS) plus quelques petits modèles connus ;
+# la liste reste éditable (tout modèle Ollama reste saisissable).
+DOWNLOAD_SUGGESTIONS = [
+    "gemma3:1b", "moondream", "gemma3:4b", "mistral:7b",
+    "llama3.2:3b", "qwen2.5:3b", "llava:7b",
+]
+
+# Préréglage des rôles par profil machine (S6) : appliqué TEMPORAIREMENT
+# (rien n'est écrit dans config.json tant que le bouton « Enregistrer les
+# rôles » du panneau n'est pas cliqué).
+PROFILE_PRESETS = {
+    "4": {
+        "ollama_model_default": "gemma3:1b",
+        "ollama_vision_model_default": "moondream",
+        "ollama_translation_model_default": "gemma3:1b",
+    },
+    "8": {
+        "ollama_model_default": "gemma3:1b",
+        "ollama_vision_model_default": "moondream",
+        "ollama_translation_model_default": "gemma3:1b",
+    },
+    "16": {
+        "ollama_model_default": "mistral:7b",
+        "ollama_vision_model_default": "gemma3:4b",
+        "ollama_translation_model_default": "gemma3:4b",
+    },
+}
+
+
+def backend_badge(backend: str, model: str) -> str:
+    """Ligne meta affichée avant chaque réponse (ADR-8) : l'état
+    LOCAL/CLOUD est visible à CHAQUE message, pas seulement en tête."""
+    if backend == "mistral":
+        return f"→ ☁️ CLOUD · {model} (API Mistral)"
+    return f"→ 🖥️ LOCAL · {model} (Ollama)"
+
+
 BG = "#f4f0fa"
 ACCENT = "#fb5607"
 BG_DARK = "#e6e0ef"
@@ -81,6 +138,14 @@ def poc_model(config: dict, backend: str) -> str:
 def poc_vision_model(config: dict) -> str:
     """Modèle vision local (analyse d'images), via Ollama uniquement."""
     return config.get("ollama_vision_model_default", "moondream")
+
+
+def poc_translation_model(config: dict) -> str:
+    """Modèle du relais de traduction des réponses vision (S4, ADR-9) :
+    clé dédiée ollama_translation_model_default, repli sur le modèle de
+    chat. L'architecture anglais + relais reste identique quel que soit
+    le modèle vision (E11a)."""
+    return config.get("ollama_translation_model_default") or poc_model(config, "ollama")
 
 
 def build_vision_messages(user_text: str, images: list = None) -> list:
@@ -104,10 +169,12 @@ def build_vision_messages(user_text: str, images: list = None) -> list:
 def translate_vision_reply(config: dict, text: str) -> tuple:
     """Traduit en français la réponse (anglaise) du modèle vision.
 
-    Relais local (retour terrain 30/12) : moondream décrit en anglais, le
-    petit modèle de chat local (gemma3:1b) traduit. La description d'une
-    image est une donnée locale : elle ne part JAMAIS vers le cloud, le
-    relais appelle donc directement le backend Ollama. Retourne
+    Relais local (retour terrain 30/12) : le modèle vision décrit en
+    anglais, le modèle de TRADUCTION local traduit (S4, ADR-9 : rôle
+    dédié, repli sur le modèle de chat ; l'architecture anglais + relais
+    est conservée quel que soit le modèle vision, E11a). La description
+    d'une image est une donnée locale : elle ne part JAMAIS vers le cloud,
+    le relais appelle donc directement le backend Ollama. Retourne
     (traduction, erreur), l'erreur vaut '' quand tout va bien.
     """
     system = (
@@ -122,7 +189,7 @@ def translate_vision_reply(config: dict, text: str) -> tuple:
     try:
         translated = chat_ollama(
             config=config,
-            model=poc_model(config, "ollama"),
+            model=poc_translation_model(config),
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": question},
@@ -155,8 +222,15 @@ def empty_reply_notice(has_images: bool) -> str:
     )
 
 
+def effective_system_prompt(config: dict) -> str:
+    """Prompt système actif (S5, ADR-10) : édition utilisateur via les
+    réglages, repli sur le défaut si vide."""
+    return (config.get("system_prompt_custom") or "").strip() or SYSTEM_PROMPT
+
+
 def build_messages(
-    selected_text: str, history: list, user_text: str, images: list = None
+    selected_text: str, history: list, user_text: str, images: list = None,
+    system_prompt: str = None,
 ) -> list:
     """Construit la liste de messages envoyée au backend.
 
@@ -165,11 +239,13 @@ def build_messages(
     message "system" séparé : le contexte serait silencieusement perdu et
     le modèle répondrait comme s'il n'avait rien reçu (retour terrain n°7).
 
+    system_prompt : prompt actif (S5, ADR-10), défaut SYSTEM_PROMPT.
+
     Les images (base64) ne sont attachées qu'au DERNIER message user : le
     format est celui de l'API Ollama (champ "images" par message). Elles ne
     partent jamais vers le cloud (voir backends.strip_images).
     """
-    system = SYSTEM_PROMPT
+    system = system_prompt or SYSTEM_PROMPT
     if selected_text:
         system += (
             "\n\nTexte joint par l'utilisateur (contexte de la discussion) :\n"
@@ -241,7 +317,15 @@ def save_api_key_persistent(env_name: str, key: str) -> bool:
     if not IS_WINDOWS:
         return False
     try:
-        proc = subprocess.run(build_setx_command(env_name, key), capture_output=True, text=True)
+        # Retour terrain 31/12 : setx sort son message en code page OEM
+        # (cp850 : « SUCCÈS » contient le byte 0x90), que le décodage texte
+        # par défaut (cp1252) refuse → UnicodeDecodeError dans le thread de
+        # lecture du subprocess → app figée. errors="replace" suffit : seul
+        # le code retour compte.
+        proc = subprocess.run(
+            build_setx_command(env_name, key),
+            capture_output=True, text=True, errors="replace",
+        )
     except OSError:
         return False
     return proc.returncode == 0
@@ -699,15 +783,32 @@ class ChatPoc(tk.Tk):
         self.backend_label = tk.Label(top, bg=BG, fg="#666")
         self.backend_label.pack(side="right")
         self._set_backend_label()
+        # ADR-8 : boutons de bascule explicite 🖥️ LOCAL / ☁️ CLOUD.
+        # Le clic EST la validation E04 ; le choix est persisté en config.
+        self.local_btn = tk.Button(
+            top, text="🖥️ LOCAL",
+            command=lambda: self._switch_backend("ollama"),
+            relief="groove", cursor="hand2",
+        )
+        self.local_btn.pack(side="left")
+        self.cloud_btn = tk.Button(
+            top, text="☁️ CLOUD",
+            command=lambda: self._switch_backend("mistral"),
+            relief="groove", cursor="hand2",
+        )
+        self.cloud_btn.pack(side="left", padx=(6, 0))
+        self._refresh_backend_buttons()
         tk.Button(
             top, text="📂 Joindre un fichier",
             command=self._attach_file, relief="groove", cursor="hand2",
         ).pack(side="left")
-        if IS_WINDOWS:
-            tk.Button(
-                top, text="Installer dans le menu contextuel",
-                command=self._install_menu, relief="groove", cursor="hand2",
-            ).pack(side="left", padx=(6, 0))
+        # ADR-9 (S3) : panneau Modèles, section lecture (liste /api/tags,
+        # RAM totale, recommandations 4/8/16 Go). Les actions (pull, rm,
+        # radios) arrivent avec S4.
+        tk.Button(
+            top, text="⚙️ Paramètres",
+            command=self._open_models_panel, relief="groove", cursor="hand2",
+        ).pack(side="left", padx=(6, 0))
         # Bouton d'installation assistée d'Ollama : affiché seulement si le
         # diagnostic de démarrage ne détecte ni serveur ni installation.
         self.install_ollama_btn = tk.Button(
@@ -868,6 +969,7 @@ class ChatPoc(tk.Tk):
         """Relance le diagnostic de démarrage (après installation d'Ollama p. ex.)."""
         self.backend = resolve_backend(self.config)
         self._set_backend_label()
+        self._refresh_backend_buttons()
         self.install_ollama_btn.pack_forget()
         self.pull_model_btn.pack_forget()
         threading.Thread(target=self._status_check, daemon=True).start()
@@ -989,11 +1091,468 @@ class ChatPoc(tk.Tk):
         self.after(0, self._refresh_status)
 
     def _set_backend_label(self):
-        text = {
-            "mistral": "☁️ API Mistral",
-            "ollama": "🖥️ Ollama (local)",
-        }.get(self.backend, self.backend)
+        text = BACKEND_LABELS.get(self.backend, self.backend)
         self.backend_label.config(text=text)
+
+    def _refresh_backend_buttons(self):
+        """Boutons 🖥️ LOCAL / ☁️ CLOUD (ADR-8) : le backend actif est
+        grisé ; CLOUD reste grisé tant qu'aucune clé API n'existe."""
+        self.local_btn.config(
+            state="disabled" if self.backend == "ollama" else "normal"
+        )
+        if self.backend == "mistral":
+            self.cloud_btn.config(state="disabled")
+        else:
+            self.cloud_btn.config(
+                state="normal" if mistral_api_key(self.config) else "disabled"
+            )
+
+    def _switch_backend(self, target: str):
+        """Bascule explicite LOCAL/CLOUD (ADR-8, E04) : le clic est la
+        validation, le choix est persisté dans config.json (S1 l'écrit à
+        côté de l'exe). Le rappel « vos requêtes partent en ligne »
+        s'affiche dans _send, à chaque requête envoyée en CLOUD."""
+        if target not in ("ollama", "mistral"):
+            return
+        if target == self.backend:
+            return
+        if target == "mistral" and not mistral_api_key(self.config):
+            return
+        self.backend = target
+        self.config["backend"] = target
+        note = ""
+        try:
+            save_config({"backend": target})
+        except OSError as exc:
+            note = f" (échec de la sauvegarde en config : {exc})"
+        self._set_backend_label()
+        self._refresh_backend_buttons()
+        self._append(f"Backend : {BACKEND_LABELS[target]}{note}\n", "meta")
+
+    def _open_models_panel(self):
+        """Panneau Modèles (ADR-9) : lecture S3 (modèles installés via GET
+        /api/tags, profil machine par RAM TOTALE, recommandations 4/8/16 Go
+        surchargeables) + actions S4 (téléchargement et suppression avec
+        validation explicite, radios chat/vision/traduction) + UX S6
+        (retour terrain 31/12 : liste installée non éditable, téléchargement
+        par liste proposée, préréglage conseillé TEMPORAIRE enregistré par
+        le bouton « Enregistrer les rôles », menu contextuel ici). 
+        L'architecture anglais + relais de traduction reste identique quel
+        que soit le modèle vision (E11a)."""
+        panel = tk.Toplevel(self)
+        panel.title("Paramètres")
+        panel.configure(bg=BG)
+        panel.transient(self)
+
+        machine = tk.LabelFrame(panel, text="Machine", bg=BG, fg="#555")
+        machine.pack(fill="x", padx=10, pady=8)
+        ram = system_info.total_ram_gb()
+        if ram is not None:
+            ram_line = f"RAM totale : {ram:.1f} Go"
+        else:
+            ram_line = "RAM totale : inconnue (lecture impossible sur ce système)"
+        tk.Label(machine, text=ram_line, bg=BG, fg="#222", anchor="w").pack(
+            fill="x", padx=6
+        )
+
+        state = {"profile": system_info.ram_profile(ram)}
+        # S6 (retour terrain 31/12) : les rôles choisis dans le panneau
+        # sont TEMPORAIRES ; ils ne sont écrits dans config.json qu'au
+        # clic sur « Enregistrer les rôles » en bas du panneau.
+        pending_roles = {
+            key: self.config.get(key) or ""
+            for key in (
+                "ollama_model_default",
+                "ollama_vision_model_default",
+                "ollama_translation_model_default",
+            )
+        }
+        profile_label = tk.Label(machine, bg=BG, fg="#222", anchor="w")
+        reco_text = tk.Text(machine, height=6, wrap="word", relief="flat", bg=BG)
+
+        def show_profile():
+            profile = state["profile"]
+            origin = (
+                " (détecté)" if profile == system_info.ram_profile(ram) else " (forcé)"
+            )
+            profile_label.config(text=f"Profil : {profile} Go{origin}")
+            reco_text.delete("1.0", "end")
+            reco_text.insert("1.0", system_info.recommendations_text(profile))
+
+        row = tk.Frame(machine, bg=BG)
+        row.pack(fill="x", padx=6)
+        tk.Label(row, text="Recommandations pour :", bg=BG, fg="#555").pack(side="left")
+        for profile in ("4", "8", "16"):
+            tk.Button(
+                row, text=f"{profile} Go",
+                command=lambda p=profile: (state.update(profile=p), show_profile()),
+                relief="groove", cursor="hand2",
+            ).pack(side="left", padx=2)
+
+        def apply_preset():
+            """S6 : applique le préréglage conseillé du profil courant aux
+            radios des rôles (TEMPORAIRE : rien n'est enregistré). Les
+            marqueurs ← de la liste rafraîchissent au prochain fetch."""
+            preset = PROFILE_PRESETS.get(state["profile"], {})
+            if not preset:
+                status_label.config(text="Profil inconnu : pas de préréglage.")
+                return
+            for key, model in preset.items():
+                pending_roles[key] = model
+                role_vars[key].set(model)
+            status_label.config(
+                text=f"Préréglage {state['profile']} Go appliqué (non enregistré)"
+            )
+
+        tk.Button(
+            row, text="🧩 Préréglage conseillé", command=apply_preset,
+            relief="groove", cursor="hand2",
+        ).pack(side="left", padx=(10, 0))
+        profile_label.pack(fill="x", padx=6)
+        reco_text.pack(fill="x", padx=6, pady=(0, 6))
+        show_profile()
+
+        models_frame = tk.LabelFrame(
+            panel, text="Modèles installés (Ollama)", bg=BG, fg="#555"
+        )
+        models_frame.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        # S6 (retour terrain 31/12) : la liste des modèles installés est
+        # une LECTURE, pas une zone de saisie : texte non éditable sur
+        # fond gris (le rafraîchissement reste le seul moyen de la changer).
+        models_text = tk.Text(
+            models_frame, height=8, wrap="word", relief="flat",
+            bg="#e8e8e8", fg="#222",
+        )
+        models_text.pack(fill="both", expand=True, padx=6, pady=6)
+        models_text.configure(state="disabled")
+        status_label = tk.Label(models_frame, text="", bg=BG, fg="#666", anchor="w")
+
+        def show_models(models, error):
+            models_text.configure(state="normal")
+            models_text.delete("1.0", "end")
+            if error:
+                status_label.config(text=error)
+                models_text.insert("1.0", "Ollama ne répond pas.")
+                models_text.configure(state="disabled")
+                return
+            status_label.config(text=f"{len(models)} modèle(s) installé(s)")
+            chat_model = pending_roles.get("ollama_model_default") or ollama_setup.MODEL_DEFAULT
+            vision_model = pending_roles.get("ollama_vision_model_default") or (
+                self.config.get("ollama_vision_model_default", "moondream")
+            )
+            translation_model = pending_roles.get("ollama_translation_model_default") or (
+                self.config.get("ollama_translation_model_default")
+                or self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+            )
+            lines = []
+            for m in models:
+                marker = ""
+                if m["name"] == chat_model:
+                    marker = "  ← chat"
+                elif m["name"] == vision_model:
+                    marker = "  ← vision"
+                elif m["name"] == translation_model:
+                    marker = "  ← traduction"
+                lines.append(f"- {m['name']} ({m['size_gb']} Go sur disque){marker}")
+            models_text.insert("1.0", "\n".join(lines) if lines else "Aucun modèle installé.")
+            models_text.configure(state="disabled")
+            rebuild_roles(models)
+
+        def refresh_models():
+            status_label.config(text="Interrogation d'Ollama...")
+
+            def worker():
+                models, error = fetch_installed_models(self.config)
+
+                def apply_result():
+                    # QA S3 : le panneau peut avoir été fermé pendant le
+                    # fetch (timeout 2 s, Ollama absent). Toucher des
+                    # widgets détruits lèverait TclError → error.log
+                    # parasite via report_callback_exception.
+                    if not panel.winfo_exists():
+                        return
+                    show_models(models, error)
+
+                try:
+                    self.after(0, apply_result)
+                except RuntimeError:
+                    pass  # l'app se ferme pendant le fetch : rien à afficher
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        tk.Button(
+            models_frame, text="🔄 Rafraîchir",
+            command=refresh_models, relief="groove", cursor="hand2",
+        ).pack(padx=6, pady=(0, 6))
+        status_label.pack(fill="x", padx=6, pady=(0, 4))
+
+        # --- Actions S4 (ADR-9) : pull / rm avec validation explicite ---
+        action_row = tk.Frame(models_frame, bg=BG)
+        action_row.pack(fill="x", padx=6, pady=(0, 6))
+        tk.Label(action_row, text="Modèle :", bg=BG, fg="#555").pack(side="left")
+        # S6 (retour terrain 31/12) : plus de saisie manuelle à l'aveugle :
+        # liste déroulante des modèles proposés (éditable, tout modèle
+        # Ollama reste saisissable à la main).
+        model_entry = ttk.Combobox(action_row, width=18, values=DOWNLOAD_SUGGESTIONS)
+        model_entry.pack(side="left", padx=(4, 6))
+        model_entry.set(
+            self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+        )
+        state["models"] = []
+
+        def run_model_action(action, model):
+            """Lance pull ou rm dans un thread ; le résultat revient au
+            panneau s'il existe encore (garde QA S3)."""
+
+            def worker():
+                ok = action(model)
+
+                def apply_result():
+                    if not panel.winfo_exists():
+                        return
+                    if ok:
+                        status_label.config(text=f"{model} : opération terminée ✔")
+                    else:
+                        status_label.config(text=f"Échec de l'opération sur {model}.")
+                    refresh_models()
+
+                try:
+                    self.after(0, apply_result)
+                except RuntimeError:
+                    pass  # l'app se ferme pendant l'opération : rien à afficher
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def pull_selected():
+            model = model_entry.get().strip()
+            if not model:
+                status_label.config(text="Saisissez un nom de modèle (ex : gemma3:1b).")
+                return
+            if not self._ask_yesno(
+                f"Télécharger le modèle {model} ?\n"
+                f"Taille : {ollama_setup.model_size_hint(model)}.\n\n"
+                "Le téléchargement vient d'Ollama (ollama.com) ; le modèle "
+                "vit ensuite en local sur ce PC."
+            ):
+                return
+            status_label.config(text=f"Téléchargement de {model} en cours...")
+            run_model_action(ollama_setup.pull_model, model)
+
+        def remove_selected():
+            model = model_entry.get().strip()
+            installed = [m["name"] for m in state["models"]]
+            if not model or model not in installed:
+                status_label.config(
+                    text=f"{model or '?'} n'est pas dans la liste des modèles installés."
+                )
+                return
+            roles = [
+                label for key, label in ROLE_LABELS
+                if self.config.get(key) == model
+            ]
+            warn = ""
+            if roles:
+                warn = f"\n\nAttention : il est actif comme {', '.join(roles)}."
+            if not self._ask_yesno(
+                f"Supprimer le modèle {model} du disque ?\n"
+                f"L'espace disque est libéré ; il pourra être retéléchargé.{warn}"
+            ):
+                return
+            status_label.config(text=f"Suppression de {model} en cours...")
+            run_model_action(ollama_setup.rm_model, model)
+
+        tk.Button(
+            action_row, text="⬇️ Télécharger", command=pull_selected,
+            relief="groove", cursor="hand2",
+        ).pack(side="left", padx=(0, 6))
+        tk.Button(
+            action_row, text="🗑️ Supprimer", command=remove_selected,
+            relief="groove", cursor="hand2",
+        ).pack(side="left")
+
+        # --- Radios S4 (ADR-9) : rôles chat / vision / traduction ---
+        roles_frame = tk.LabelFrame(panel, text="Rôles des modèles", bg=BG, fg="#555")
+        roles_frame.pack(fill="x", padx=10, pady=(0, 8))
+        ROLE_LABELS = [
+            ("ollama_model_default", "Chat"),
+            ("ollama_vision_model_default", "Vision"),
+            ("ollama_translation_model_default", "Traduction (relais vision)"),
+        ]
+        role_vars = {key: tk.StringVar() for key, _ in ROLE_LABELS}
+
+        def stage_role(key):
+            """S6 : un clic radio STAGE le choix dans pending_roles sans
+            écrire dans config.json ; « Enregistrer les rôles » décide."""
+            model = role_vars[key].get()
+            if not model:
+                return
+            pending_roles[key] = model
+            label = dict(ROLE_LABELS)[key]
+            status_label.config(text=f"Rôle {label} → {model} (non enregistré)")
+
+        def save_roles():
+            """S6 (retour terrain 31/12) : seul ce bouton écrit les rôles
+            dans config.json ; fermer le panneau = choix abandonnés."""
+            note = ""
+            try:
+                save_config(dict(pending_roles))
+            except OSError as exc:
+                note = f" (échec de la sauvegarde en config : {exc})"
+            self.config.update(pending_roles)
+            show_models(state["models"], "")
+            status_label.config(text=f"Rôles enregistrés ✔{note}")
+
+        def rebuild_roles(models):
+            for child in roles_frame.winfo_children():
+                child.destroy()
+            names = [m["name"] for m in models]
+            state["models"] = models
+            if not names:
+                tk.Label(
+                    roles_frame,
+                    text="Aucun modèle installé : téléchargez-en un ci-dessus.",
+                    bg=BG, fg="#666", anchor="w",
+                ).pack(fill="x", padx=6, pady=4)
+                return
+            for key, label in ROLE_LABELS:
+                row = tk.Frame(roles_frame, bg=BG)
+                row.pack(fill="x", padx=6, pady=1)
+                tk.Label(
+                    row, text=f"{label} :", bg=BG, fg="#555",
+                    width=26, anchor="w",
+                ).pack(side="left")
+                current = pending_roles.get(key) or ""
+                role_vars[key].set(current if current in names else "")
+                for name in names:
+                    tk.Radiobutton(
+                        row, text=name, variable=role_vars[key], value=name,
+                        command=lambda k=key: stage_role(k),
+                        bg=BG, anchor="w",
+                    ).pack(side="left", padx=(0, 8))
+                if current and current not in names:
+                    tk.Label(
+                        row, text=f"(choisi : {current}, absent)",
+                        bg=BG, fg="#a33", anchor="w",
+                    ).pack(side="left")
+
+        # S6 : le bouton vit hors de roles_frame (rebuild_roles détruit les
+        # enfants du cadre à chaque rafraîchissement).
+        save_row = tk.Frame(panel, bg=BG)
+        save_row.pack(fill="x", padx=10, pady=(0, 8))
+        tk.Button(
+            save_row, text="💾 Enregistrer les rôles", command=save_roles,
+            relief="groove", cursor="hand2",
+        ).pack(side="left")
+
+        # --- Réglages S5 (ADR-10) : prompt système, température, keep_alive ---
+        settings_frame = tk.LabelFrame(panel, text="Réglages de réponse", bg=BG, fg="#555")
+        settings_frame.pack(fill="x", padx=10, pady=(0, 8))
+
+        def save_setting(message, **values):
+            self.config.update(values)
+            note = ""
+            try:
+                save_config(values)
+            except OSError as exc:
+                note = f" (échec de la sauvegarde en config : {exc})"
+            status_label.config(text=f"{message}{note}")
+
+        tk.Label(
+            settings_frame,
+            text="Prompt système (instruction permanente du modèle) :",
+            bg=BG, fg="#555", anchor="w",
+        ).pack(fill="x", padx=6)
+        prompt_text = tk.Text(settings_frame, height=4, wrap="word", relief="flat", bg="white")
+        prompt_text.pack(fill="x", padx=6, pady=(0, 4))
+        prompt_text.insert("1.0", effective_system_prompt(self.config))
+        prompt_row = tk.Frame(settings_frame, bg=BG)
+        prompt_row.pack(fill="x", padx=6, pady=(0, 6))
+
+        def save_prompt():
+            custom = prompt_text.get("1.0", "end").strip()
+            save_setting(
+                "Prompt système enregistré ✔" if custom else "Prompt par défaut rétabli ✔",
+                system_prompt_custom=custom,
+            )
+
+        def reset_prompt():
+            prompt_text.delete("1.0", "end")
+            prompt_text.insert("1.0", SYSTEM_PROMPT)
+            save_setting("Prompt par défaut rétabli ✔", system_prompt_custom="")
+
+        tk.Button(
+            prompt_row, text="💾 Enregistrer le prompt", command=save_prompt,
+            relief="groove", cursor="hand2",
+        ).pack(side="left")
+        tk.Button(
+            prompt_row, text="↩️ Prompt par défaut", command=reset_prompt,
+            relief="groove", cursor="hand2",
+        ).pack(side="left", padx=(6, 0))
+
+        temp_row = tk.Frame(settings_frame, bg=BG)
+        temp_row.pack(fill="x", padx=6)
+        tk.Label(
+            temp_row, text="Température (0 = précis, 1 = créatif) :",
+            bg=BG, fg="#555",
+        ).pack(side="left")
+        temp_scale = tk.Scale(
+            settings_frame, from_=0.0, to=1.0, resolution=0.1,
+            orient="horizontal", bg=BG, length=200,
+        )
+        current_temperature = self.config.get("temperature")
+        temp_scale.set(current_temperature if current_temperature is not None else 0.7)
+        temp_scale.pack(fill="x", padx=6)
+
+        def save_temperature(_event=None):
+            value = round(temp_scale.get(), 1)
+            save_setting(f"Température : {value}", temperature=value)
+
+        temp_scale.bind("<ButtonRelease-1>", save_temperature)
+
+        keep_row = tk.Frame(settings_frame, bg=BG)
+        keep_row.pack(fill="x", padx=6, pady=(0, 6))
+        tk.Label(
+            keep_row,
+            text="Garder le modèle en RAM (Ollama) :", bg=BG, fg="#555",
+        ).pack(side="left")
+        KEEP_ALIVE_LABELS = [("5m", "5 min"), ("30m", "30 min"), ("always", "toujours")]
+        keep_var = tk.StringVar(value=self.config.get("keep_alive") or "5m")
+
+        def persist_keep_alive():
+            save_setting(
+                f"Keep alive : {dict(KEEP_ALIVE_LABELS)[keep_var.get()]}",
+                keep_alive=keep_var.get(),
+            )
+
+        for value, label in KEEP_ALIVE_LABELS:
+            tk.Radiobutton(
+                keep_row, text=label, variable=keep_var, value=value,
+                command=persist_keep_alive, bg=BG, anchor="w",
+            ).pack(side="left", padx=(0, 8))
+
+        # --- Menu contextuel S6 : le bouton quitte la barre principale
+        # (retour terrain 31/12), il vit dans les paramètres. ---
+        if IS_WINDOWS:
+            menu_frame = tk.LabelFrame(
+                panel, text="Menu contextuel Windows", bg=BG, fg="#555"
+            )
+            menu_frame.pack(fill="x", padx=10, pady=(0, 8))
+            tk.Label(
+                menu_frame, bg=BG, fg="#666", anchor="w", wraplength=560,
+                justify="left",
+                text=(
+                    "« Installer » ajoute l'entrée « Discuter avec "
+                    f"{MENU_LABEL} » au clic droit sur un FICHIER dans "
+                    "l'Explorateur (le texte est chargé). Pour le texte "
+                    "sélectionné dans une application : Ctrl+Alt+M."
+                ),
+            ).pack(fill="x", padx=6, pady=(2, 0))
+            tk.Button(
+                menu_frame, text="Installer dans le menu contextuel",
+                command=self._install_menu, relief="groove", cursor="hand2",
+            ).pack(padx=6, pady=(0, 6))
+
+        refresh_models()
 
     def _set_context(self, text: str):
         self.ctx_text.configure(state="normal")
@@ -1014,8 +1573,12 @@ class ChatPoc(tk.Tk):
                 note = " (échec setx : clé conservée pour cette session uniquement)"
         self.backend = apply_api_key(self.config, key)
         self._set_backend_label()
+        self._refresh_backend_buttons()
         self.key_frame.pack_forget()
-        self._append(f"Clé appliquée pour cette session → backend : {self.backend}{note}\n", "meta")
+        hint = ""
+        if self.backend == "ollama":
+            hint = " (bouton ☁️ CLOUD débloqué : clic pour discuter en ligne)"
+        self._append(f"Clé appliquée pour cette session → backend : {self.backend}{note}{hint}\n", "meta")
 
     def on_hotkey(self):
         _debug_trace("Ctrl+Alt+M : raccourci reçu")
@@ -1070,9 +1633,21 @@ class ChatPoc(tk.Tk):
         """Mémorise une image jointe (envoyée avec le PROCHAIN message)."""
         self.attached_images.append({"name": name, "b64": b64})
         self._refresh_images_label()
+        # Retour terrain 31/12 : en mode CLOUD, ne plus dire que l'image
+        # restera en LOCAL ( faux depuis S7 : elle peut partir en ligne
+        # après la validation explicite au moment de l'envoi ).
+        if self.backend != "ollama":
+            privacy = (
+                "elle sera analysée en LOCAL avec le prochain message, ou "
+                "EN LIGNE si vous validez au moment de l'envoi. "
+            )
+        else:
+            privacy = (
+                "elle sera analysée en LOCAL avec le prochain message "
+                "(jamais envoyée en ligne). "
+            )
         self._append(
-            f"🖼️ Image jointe : {name} — elle sera analysée en LOCAL "
-            f"avec le prochain message (jamais envoyée en ligne). "
+            f"🖼️ Image jointe : {name} — {privacy}"
             "L'analyse est indépendante de l'historique de la discussion "
             "(modèle vision très petit).\n\n",
             "meta",
@@ -1181,29 +1756,61 @@ class ChatPoc(tk.Tk):
         self._append(f"🧑 {user_text}\n\n", "user")
         images = [img["b64"] for img in self.attached_images]
         if images:
-            # Cadrage local-first : une image ne part JAMAIS en ligne.
-            # La requête est forcée sur Ollama avec le modèle vision local.
+            # Cadrage local-first : l'image reste en LOCAL par défaut.
+            # S7 (décision Germain 31/12) : en mode CLOUD, l'utilisateur
+            # décide À CHAQUE envoi, avec un avertissement explicite :
+            # valider = l'image part en ligne (API Mistral), refuser =
+            # analyse locale avec le modèle vision Ollama, comme avant.
             backend = "ollama"
             model = poc_vision_model(self.config)
             if self.backend != "ollama":
-                self._append(
-                    f"🖥️ Image jointe → analyse LOCALE avec {model} "
-                    "(vos images ne quittent jamais votre ordinateur).\n\n",
-                    "meta",
-                )
+                if self._ask_yesno(
+                    "Votre image va partir EN LIGNE pour être analysée "
+                    f"par l'API Mistral ({MODEL_CLOUD}).\n\n"
+                    "Valider pour l'envoyer ; sinon l'analyse restera "
+                    "locale (vos images ne quittent pas votre ordinateur)."
+                ):
+                    backend = "mistral"
+                    model = MODEL_CLOUD
+                    self._append(
+                        "☁️ Image jointe → analyse CLOUD validée : l'image "
+                        f"part en ligne ({model}).\n\n",
+                        "meta",
+                    )
+                else:
+                    self._append(
+                        f"🖥️ Image jointe → analyse LOCALE avec {model} "
+                        "(vos images ne quittent jamais votre ordinateur).\n\n",
+                        "meta",
+                    )
             self.attached_images = []
             self._refresh_images_label()
         else:
             backend = self.backend
             model = poc_model(self.config, self.backend)
-        if images:
+        if backend == "mistral":
+            # ADR-8 (décision Germain 31/12) : le rappel en ligne s'affiche
+            # à CHAQUE requête qui part en ligne, y compris quand l'app
+            # démarre directement en CLOUD (config persistée) et après un
+            # aller-retour LOCAL/CLOUD. Pour la vision cloud, la validation
+            # explicite ci-dessus EST le rappel.
+            self._append(f"{CLOUD_ONLINE_NOTICE}\n\n", "meta")
+        if images and backend == "mistral":
+            # Vision cloud (S7) : payload multimodal dédié, pas de relais
+            # de traduction (le modèle répond directement en français).
+            messages = None
+        elif images:
             # Modèle vision minuscule (2K de contexte) : pas d'historique,
             # consigne française explicite (retour terrain : moondream
             # répondait en anglais).
             messages = build_vision_messages(user_text, images)
         else:
-            messages = build_messages(self.selected_text, self.history, user_text)
+            messages = build_messages(
+                self.selected_text, self.history, user_text,
+                system_prompt=effective_system_prompt(self.config),
+            )
         self.history.append({"role": "user", "content": user_text})
+        self._append(f"{backend_badge(backend, model)}\n\n", "meta")
         self._append("✨ ", "assistant")
         self._append_thinking()
         started = time.time()
@@ -1218,16 +1825,28 @@ class ChatPoc(tk.Tk):
 
         def worker():
             try:
-                reply = chat(
-                    backend=backend,
-                    config=self.config,
-                    model=model,
-                    messages=messages,
-                    # Vision : pas de streaming. La réponse anglaise de
-                    # moondream n'est pas affichée telle quelle, elle
-                    # passe d'abord par le relais de traduction local.
-                    on_chunk=None if images else on_chunk,
-                )
+                if backend == "mistral" and images:
+                    # S7 (décision Germain 31/12) : vision cloud validée
+                    # explicitement. Payload multimodal dédié, pas de
+                    # streaming, pas de relais de traduction.
+                    reply = chat_mistral_vision(
+                        self.config, model, user_text, images,
+                        temperature=self.config.get("temperature"),
+                    )
+                else:
+                    reply = chat(
+                        backend=backend,
+                        config=self.config,
+                        model=model,
+                        messages=messages,
+                        # S5 (ADR-10) : température choisie dans les réglages,
+                        # appliquée aux deux backends. None = défaut de l'API.
+                        temperature=self.config.get("temperature"),
+                        # Vision : pas de streaming. La réponse anglaise de
+                        # moondream n'est pas affichée telle quelle, elle
+                        # passe d'abord par le relais de traduction local.
+                        on_chunk=None if images else on_chunk,
+                    )
             except Exception as exc:
                 # exc est supprime par Python a la fin du bloc except : le
                 # message doit etre evalue ici, pas dans la lambda diferee.
@@ -1241,11 +1860,12 @@ class ChatPoc(tk.Tk):
                     self.after(0, lambda: self._ask_pull_model(model))
                 return
             reply_text = reply.strip()
-            if reply_text and images:
+            if reply_text and images and backend == "ollama":
                 # Relais de traduction local (retour terrain 30/12) :
                 # moondream répond en anglais, le petit modèle de chat
                 # local traduit. En cas d'échec de la traduction on
-                # affiche l'anglais plutôt que rien.
+                # affiche l'anglais plutôt que rien. Vision CLOUD : pas
+                # de relais, la réponse arrive déjà en français (S7).
                 french, trad_error = translate_vision_reply(self.config, reply_text)
                 if french:
                     reply_text = french
@@ -1268,7 +1888,10 @@ class ChatPoc(tk.Tk):
                 # Réponse vide (retour terrain lot 1) : dire ce qui se passe
                 # au lieu d'un « Réponse terminée » seul, et ne pas polluer
                 # l'historique avec une réponse vide.
-                notice = empty_reply_notice(bool(images))
+                # QA S7 : le message « modèle vision local » ne convient
+                # qu'à la vision locale ; en vision cloud on affiche le
+                # message générique.
+                notice = empty_reply_notice(bool(images) and backend == "ollama")
                 self.after(0, self._clear_thinking)
                 self.after(0, lambda: self._append(notice, "error"))
             elapsed = time.time() - started

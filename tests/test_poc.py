@@ -802,3 +802,423 @@ def test_log_exception_writes_real_errors(tmp_path, monkeypatch):
         import sys as _sys
         poc.log_exception(type(exc), exc, exc.__traceback__)
     assert log.exists() and "boom" in log.read_text(encoding="utf-8")
+
+
+# --- V1.2 S2 (ADR-8) : badge LOCAL/CLOUD + bascule explicite ---
+
+
+class _FakeBackendBtn:
+    def __init__(self):
+        self.states = []
+
+    def config(self, state=None):
+        self.states.append(state)
+
+
+class _FakeSwitchApp:
+    """App minimal pour tester les methodes de bascule sans Tk reel."""
+
+    def __init__(self):
+        self.backend = "ollama"
+        self.config = {}
+        self.appended = []
+        self.local_btn = _FakeBackendBtn()
+        self.cloud_btn = _FakeBackendBtn()
+
+    def _append(self, text, tag):
+        self.appended.append((text, tag))
+
+    def _set_backend_label(self):
+        pass
+
+    def _refresh_backend_buttons(self):
+        poc.ChatPoc._refresh_backend_buttons(self)
+
+
+def test_default_backend_is_local():
+    """E04 (decision du 30/12) : LOCAL est le backend par defaut au
+    lancement ; AUTO reste disponible via config.json."""
+    from mistraldepoche import config as config_mod
+
+    assert config_mod.DEFAULT_CONFIG["backend"] == "ollama", (
+        "le defaut doit etre LOCAL, pas auto (cloud des qu'une cle existe)"
+    )
+
+
+def test_backend_badge_local_and_cloud():
+    """ADR-8 : la ligne meta avant chaque reponse nomme le backend et le
+    modele, dans les deux sens."""
+    local = poc.backend_badge("ollama", "gemma3:1b")
+    assert "🖥️ LOCAL" in local, local
+    assert "gemma3:1b" in local
+    assert "(Ollama)" in local
+    cloud = poc.backend_badge("mistral", "mistral-small-latest")
+    assert "☁️ CLOUD" in cloud, cloud
+    assert "mistral-small-latest" in cloud
+    assert "(API Mistral)" in cloud
+
+
+def test_send_shows_backend_badge_before_reply():
+    """ADR-8 : le badge doit etre insere dans _send AVANT la reponse,
+    pour chaque message (source-scan, comme les conventions du lot 1)."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert "backend_badge" in source, (
+        "chaque requete doit afficher la ligne meta LOCAL/CLOUD"
+    )
+
+
+def test_switch_backend_to_cloud_persists(monkeypatch):
+    """ADR-8/E04 : le clic CLOUD persiste 'backend' en config. Le rappel
+    en ligne vit dans _send (à chaque requête), plus au basculement."""
+    saved = []
+    monkeypatch.setattr(poc, "save_config", lambda cfg: saved.append(dict(cfg)))
+    monkeypatch.setattr(poc, "mistral_api_key", lambda cfg: "une-cle")
+    app = _FakeSwitchApp()
+    poc.ChatPoc._switch_backend(app, "mistral")
+    assert app.backend == "mistral"
+    assert app.config["backend"] == "mistral"
+    assert saved == [{"backend": "mistral"}], "le choix doit etre persiste"
+    texts = [t for t, _ in app.appended]
+    assert not any("partent en ligne" in t for t in texts), (
+        "le rappel en ligne est affiche par _send a chaque requete CLOUD,"
+        " pas au basculement"
+    )
+
+
+def test_send_shows_online_notice_every_cloud_message():
+    """ADR-8 (décision Germain 31/12) : le rappel « vos requêtes partent
+    en ligne » s'affiche à CHAQUE requête CLOUD, y compris au démarrage
+    direct en CLOUD (source-scan, conventions du lot 1)."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert 'backend == "mistral"' in source and "CLOUD_ONLINE_NOTICE" in source, (
+        "_send doit afficher le rappel en ligne a chaque envoi CLOUD"
+    )
+
+
+def test_switch_backend_cloud_without_key_ignored(monkeypatch):
+    """ADR-8 : CLOUD sans cle API ne fait rien (bouton grise)."""
+    saved = []
+    monkeypatch.setattr(poc, "save_config", lambda cfg: saved.append(dict(cfg)))
+    monkeypatch.setattr(poc, "mistral_api_key", lambda cfg: "")
+    app = _FakeSwitchApp()
+    poc.ChatPoc._switch_backend(app, "mistral")
+    assert app.backend == "ollama"
+    assert saved == []
+    assert app.appended == []
+
+
+def test_switch_backend_same_target_ignored(monkeypatch):
+    """Bascule vers le backend deja actif : aucun doublon d'affichage."""
+    monkeypatch.setattr(poc, "save_config", lambda cfg: None)
+    app = _FakeSwitchApp()
+    poc.ChatPoc._switch_backend(app, "ollama")
+    assert app.appended == []
+
+
+def test_refresh_backend_buttons_states(monkeypatch):
+    """ADR-8 : le backend ACTIF est grise ; CLOUD reste grise sans cle."""
+    app = _FakeSwitchApp()
+
+    monkeypatch.setattr(poc, "mistral_api_key", lambda cfg: "une-cle")
+    app.backend = "ollama"
+    poc.ChatPoc._refresh_backend_buttons(app)
+    assert app.local_btn.states[-1] == "disabled", "backend actif LOCAL = grise"
+    assert app.cloud_btn.states[-1] == "normal", "cle presente = CLOUD cliquable"
+
+    monkeypatch.setattr(poc, "mistral_api_key", lambda cfg: "")
+    poc.ChatPoc._refresh_backend_buttons(app)
+    assert app.cloud_btn.states[-1] == "disabled", "sans cle, CLOUD reste grise"
+
+    app.backend = "mistral"
+    poc.ChatPoc._refresh_backend_buttons(app)
+    assert app.cloud_btn.states[-1] == "disabled", "backend actif CLOUD = grise"
+    assert app.local_btn.states[-1] == "normal"
+
+
+# --- V1.2 S3 (ADR-9) : panneau Modèles, section lecture ---
+
+
+def test_models_button_opens_panel():
+    """ADR-9 : le bouton ⚙️ Modèles doit ouvrir le panneau (source-scan,
+    conventions du lot 1)."""
+    build_source = inspect.getsource(poc.ChatPoc._build_ui)
+    assert "_open_models_panel" in build_source, "le bouton doit cibler le panneau Modèles"
+
+
+def test_models_panel_reads_tags_and_ram():
+    """S3 : le panneau liste les modèles via /api/tags et affiche la RAM
+    TOTALE (pas la RAM libre) avec recommandations surchargeables."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "fetch_installed_models" in source, "lecture via GET /api/tags (zéro dépendance)"
+    assert "system_info.total_ram_gb" in source, "profil machine par RAM totale"
+    assert "recommendations_text" in source, "recommandations 4/8/16 Go affichées"
+    assert "Rafraîchir" in source, "la liste doit être rafraîchissable"
+    assert "threading.Thread" in source, "l'interrogation ne doit pas geler l'UI"
+
+
+def test_models_panel_survives_close_during_fetch():
+    """QA S3 (réserve majeure) : fermer le panneau pendant le fetch
+    (Ollama absent, timeout 2 s) ne doit PAS lever TclError sur des
+    widgets détruits -> error.log parasite. Le callback vérifie que le
+    panneau existe encore avant d'y toucher."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "winfo_exists" in source, (
+        "le callback du fetch doit vérifier panel.winfo_exists() avant de toucher aux widgets"
+    )
+    assert "RuntimeError" in source, (
+        "l'arrêt de l'app pendant le fetch ne doit pas produire d'error.log"
+    )
+
+
+# --- V1.2 S4 (ADR-9) : panneau Modèles, actions + rôles ---
+
+
+def test_poc_translation_model_dedicated_with_chat_fallback():
+    """S4 : le relais vision utilise un modèle de TRADUCTION dédié
+    (clé ollama_translation_model_default), avec repli sur le modèle de
+    chat si la clé est absente."""
+    dedicated = poc.poc_translation_model(
+        {"ollama_translation_model_default": "mistral:7b"}
+    )
+    assert dedicated == "mistral:7b"
+    fallback = poc.poc_translation_model({"ollama_model_default": "gemma3:1b"})
+    assert fallback == "gemma3:1b", "sans clé dédiée : repli sur le modèle de chat"
+
+
+def test_default_config_declares_translation_model():
+    from mistraldepoche import config as config_mod
+
+    assert config_mod.DEFAULT_CONFIG["ollama_translation_model_default"], (
+        "le rôle traduction doit avoir un défaut (merge load_config)"
+    )
+
+
+def test_translate_vision_reply_uses_translation_model(monkeypatch):
+    """S4 : le relais de traduction passe par le modèle de TRADUCTION, pas
+    forcément le modèle de chat (E11a : sur 16 Go, un modèle plus gros)."""
+    captured = {}
+
+    def fake_chat_ollama(config=None, model=None, messages=None, **kwargs):
+        captured["model"] = model
+        return "Un chat noir dort sur un canape."
+
+    monkeypatch.setattr(poc, "chat_ollama", fake_chat_ollama)
+    config = {
+        "ollama_model_default": "gemma3:1b",
+        "ollama_translation_model_default": "mistral:7b",
+    }
+    french, error = poc.translate_vision_reply(config, "A black cat sleeps.")
+    assert error == "" and french
+    assert captured["model"] == "mistral:7b", (
+        "le relais doit utiliser le modèle de traduction dédié"
+    )
+
+
+def test_models_panel_actions_with_explicit_validation():
+    """S4 (ADR-9) : pull et rm demandent une validation explicite
+    (ask_yesno), tournent en thread, reviennent avec la garde QA S3."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "Télécharger" in source and "Supprimer" in source
+    assert "_ask_yesno" in source, "pull ET rm exigent une validation explicite"
+    assert "ollama_setup.pull_model" in source
+    assert "ollama_setup.rm_model" in source
+    assert "threading.Thread" in source, "les opérations longues ne gèlent pas l'UI"
+    assert "winfo_exists" in source, "garde QA S3 conservée dans les callbacks"
+
+
+def test_models_panel_roles_persist_in_config():
+    """S4 (ADR-9) : radios chat / vision / traduction persistées en config
+    via save_config ; le rôle absent de la liste reste visible."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "ollama_model_default" in source
+    assert "ollama_vision_model_default" in source
+    assert "ollama_translation_model_default" in source
+    assert "save_config" in source, "le choix de rôle est persisté (comme S2)"
+    assert "rebuild_roles" in source, "les radios suivent la liste installée"
+
+
+# --- V1.2 S5 (ADR-10) : réglages de réponse ---
+
+
+def test_effective_system_prompt_custom_and_default():
+    """S5 : prompt système éditable, repli sur le défaut si vide."""
+    assert poc.effective_system_prompt({"system_prompt_custom": "Tu es un pirate."}) == (
+        "Tu es un pirate."
+    )
+    assert poc.effective_system_prompt({}) == poc.SYSTEM_PROMPT
+    assert poc.effective_system_prompt({"system_prompt_custom": "   "}) == poc.SYSTEM_PROMPT
+
+
+def test_build_messages_uses_custom_system_prompt():
+    """S5 : le prompt édité remplace le défaut dans le message system."""
+    messages = poc.build_messages("", [], "Salut", system_prompt="Tu es un pirate.")
+    assert messages[0]["content"] == "Tu es un pirate."
+    default_messages = poc.build_messages("", [], "Salut")
+    assert default_messages[0]["content"] == poc.SYSTEM_PROMPT
+
+
+def test_send_applies_response_settings():
+    """S5 : _send doit passer le prompt effectif à build_messages et la
+    température configurée à chat (source-scan, conventions du lot 1)."""
+    send_source = inspect.getsource(poc.ChatPoc._send)
+    assert "effective_system_prompt" in send_source, "prompt actif envoyé au modèle"
+    assert "temperature" in send_source, "température des réglages appliquée"
+
+
+def test_default_config_declares_response_settings():
+    from mistraldepoche import config as config_mod
+
+    defaults = config_mod.DEFAULT_CONFIG
+    assert defaults["system_prompt_custom"] == ""
+    assert defaults["temperature"] is None, "None = défaut de l'API"
+    assert defaults["keep_alive"] == "5m"
+
+
+def test_models_panel_settings_section():
+    """S5 (ADR-10) : section Réglages dans le panneau : prompt éditable,
+    curseur de température (persisté au relâchement), keep_alive Ollama."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "Réglages de réponse" in source
+    assert "Enregistrer le prompt" in source and "Prompt par défaut" in source
+    assert "tk.Scale" in source, "curseur de température 0-1"
+    assert "ButtonRelease-1" in source, "persistance au relâchement, pas à chaque tick"
+    assert "keep_alive" in source, "menu keep_alive Ollama"
+    assert "save_config" in source, "réglages persistés en config.json"
+
+
+def test_setx_survives_oem_output():
+    """Non-regression freeze 31/12 : setx sort en code page OEM (cp850,
+    « SUCCÈS » = byte 0x90) que le decodage texte cp1252 refuse ->
+    UnicodeDecodeError dans le thread de lecture du subprocess, app figee.
+    Le decodage doit etre tolerant ( errors='replace' )."""
+    source = inspect.getsource(poc.save_api_key_persistent)
+    assert 'errors="replace"' in source, (
+        "save_api_key_persistent doit decoder la sortie setx avec"
+        " errors='replace' ( retour terrain 31/12 )"
+    )
+
+
+# --- V1.2 S6 (retour terrain 31/12) : UX du panneau Modèles ---
+
+
+def test_download_suggestions_catalog():
+    """S6 : le catalogue de téléchargement cite les modèles documentés
+    dans les recommandations (system_info.RECOMMENDATIONS)."""
+    assert "gemma3:1b" in poc.DOWNLOAD_SUGGESTIONS
+    assert "moondream" in poc.DOWNLOAD_SUGGESTIONS
+    assert "mistral:7b" in poc.DOWNLOAD_SUGGESTIONS
+    assert all(isinstance(m, str) and m for m in poc.DOWNLOAD_SUGGESTIONS)
+
+
+def test_profile_presets_cover_roles_and_profiles():
+    """S6 : chaque profil 4/8/16 Go a un préréglage pour les trois rôles."""
+    role_keys = (
+        "ollama_model_default",
+        "ollama_vision_model_default",
+        "ollama_translation_model_default",
+    )
+    for profile in ("4", "8", "16"):
+        preset = poc.PROFILE_PRESETS[profile]
+        for key in role_keys:
+            assert preset.get(key), f"profil {profile} : {key} manquant"
+
+
+def test_models_panel_ux_s6():
+    """S6 : liste installés non éditable, combobox de téléchargement,
+    préréglage temporaire, bouton Enregistrer les rôles, menu contextuel
+    dans le panneau (source-scan, retour terrain 31/12)."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert 'state="disabled"' in source, "liste des installés en lecture seule"
+    assert "ttk.Combobox" in source, "téléchargement par liste proposée"
+    assert "Préréglage conseillé" in source, "préréglage des rôles par profil"
+    assert "Enregistrer les rôles" in source, "rôles persistés par le bouton"
+    assert "pending_roles" in source, "choix de rôles temporaires"
+    assert "Installer dans le menu contextuel" in source, (
+        "menu contextuel dans les paramètres"
+    )
+    build_source = inspect.getsource(poc.ChatPoc._build_ui)
+    assert "Installer dans le menu contextuel" not in build_source, (
+        "le bouton quitte la barre principale (retour terrain 31/12)"
+    )
+
+
+def test_models_panel_roles_button_persists_not_radios():
+    """S6 : un clic radio STAGE le choix (pending_roles), seul « Enregistrer
+    les rôles » appelle save_config. Le préréglage ne sauvegarde pas non
+    plus (source-scan)."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "def stage_role" in source, "le clic radio stage le choix"
+    assert "def save_roles" in source, "le bouton Enregistrer écrit la config"
+    assert "save_config(dict(pending_roles))" in source, (
+        "seul Enregistrer les rôles écrit les trois rôles d'un coup"
+    )
+    stage_source = source.split("def stage_role", 1)[1].split("def ", 1)[0]
+    assert "save_config" not in stage_source, (
+        "le clic radio ne doit PLUS écrire dans config.json (S6)"
+    )
+    preset_source = source.split("def apply_preset", 1)[1].split("def ", 1)[0]
+    assert "save_config" not in preset_source, (
+        "le préréglage conseillé ne sauvegarde pas sans le bouton"
+    )
+
+
+# --- V1.2 S7 (décision Germain 31/12) : vision cloud avec validation explicite ---
+
+
+def test_send_vision_cloud_asks_validation():
+    """S7 : en mode CLOUD, une image jointe ne part en ligne QU'après
+    validation explicite (_ask_yesno à chaque envoi) ; refus = analyse
+    locale. Source-scan (conventions du lot 1)."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert "part EN LIGNE" in source or "EN LIGNE" in source, (
+        "l'avertissement doit dire que l'image part en ligne"
+    )
+    assert "MODEL_CLOUD" in source, "vision cloud = modèle vision de l'API"
+    assert "chat_mistral_vision" in source, "backend multimodal dédié"
+    assert "analyse LOCALE avec" in source, "refus = analyse locale"
+
+
+def test_send_vision_translation_relay_only_local():
+    """S7 : le relais de traduction local ne s'applique qu'à la vision
+    LOCALE (moondream répond en anglais) ; la vision cloud répond déjà
+    en français, pas de relais."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert (
+        'if reply_text and images and backend == "ollama":' in source
+    ), "le relais de traduction doit être conditionné au backend local"
+
+
+def test_empty_reply_notice_cloud_vision_is_generic():
+    """QA S7 : réponse vide en vision CLOUD = message générique (le
+    message image parle du « modèle vision local », faux en cloud)."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert 'empty_reply_notice(bool(images) and backend == "ollama")' in source
+
+
+def test_cloud_notice_no_longer_claims_local_images():
+    """Retour terrain 31/12 : le rappel CLOUD ne doit plus dire que les
+    images restent en LOCAL (S7 : elles peuvent partir après validation
+    explicite)."""
+    assert "restent analysées en LOCAL" not in poc.CLOUD_ONLINE_NOTICE
+    assert "partent en ligne" in poc.CLOUD_ONLINE_NOTICE
+
+
+def test_settings_button_and_panel_renamed():
+    """Retour terrain 31/12 : le panneau s'appelle Paramètres (bouton et
+    titre) ; il couvre modèles, rôles, réglages et menu contextuel."""
+    build_source = inspect.getsource(poc.ChatPoc._build_ui)
+    assert "⚙️ Paramètres" in build_source, "bouton renommé Paramètres"
+    panel_source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert 'panel.title("Paramètres")' in panel_source, "titre du panneau"
+
+
+def test_attach_image_message_is_mode_aware():
+    """Retour terrain 31/12 (note 1 du merge) : en mode CLOUD, le message
+    d'attachement ne doit plus promettre que l'image restera en LOCAL
+    ( S7 : elle peut partir en ligne après validation )."""
+    source = inspect.getsource(poc.ChatPoc._attach_image)
+    assert "jamais envoyée en ligne" in source, "version LOCAL conservée"
+    assert "EN LIGNE si vous validez" in source, (
+        "en mode CLOUD le message annonce la validation explicite"
+    )
+    assert 'self.backend != "ollama"' in source, "le message suit le mode actif"
