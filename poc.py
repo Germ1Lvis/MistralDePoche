@@ -34,7 +34,7 @@ import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, scrolledtext
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 import requests
 
@@ -76,6 +76,37 @@ CLOUD_ONLINE_NOTICE = (
     "⚠️ Mode CLOUD : vos requêtes partent en ligne (API Mistral). "
     "Les images jointes restent analysées en LOCAL."
 )
+
+# V1.2 S6 (retour terrain 31/12) : catalogue de téléchargement proposé dans
+# le panneau Modèles (le champ libre était un piège à fautes de frappe).
+# Les modèles cités sont ceux documentés dans les recommandations
+# (system_info.RECOMMENDATIONS) plus quelques petits modèles connus ;
+# la liste reste éditable (tout modèle Ollama reste saisissable).
+DOWNLOAD_SUGGESTIONS = [
+    "gemma3:1b", "moondream", "gemma3:4b", "mistral:7b",
+    "llama3.2:3b", "qwen2.5:3b", "llava:7b",
+]
+
+# Préréglage des rôles par profil machine (S6) : appliqué TEMPORAIREMENT
+# (rien n'est écrit dans config.json tant que le bouton « Enregistrer les
+# rôles » du panneau n'est pas cliqué).
+PROFILE_PRESETS = {
+    "4": {
+        "ollama_model_default": "gemma3:1b",
+        "ollama_vision_model_default": "moondream",
+        "ollama_translation_model_default": "gemma3:1b",
+    },
+    "8": {
+        "ollama_model_default": "gemma3:1b",
+        "ollama_vision_model_default": "moondream",
+        "ollama_translation_model_default": "gemma3:1b",
+    },
+    "16": {
+        "ollama_model_default": "mistral:7b",
+        "ollama_vision_model_default": "gemma3:4b",
+        "ollama_translation_model_default": "gemma3:4b",
+    },
+}
 
 
 def backend_badge(backend: str, model: str) -> str:
@@ -775,11 +806,6 @@ class ChatPoc(tk.Tk):
             top, text="⚙️ Modèles",
             command=self._open_models_panel, relief="groove", cursor="hand2",
         ).pack(side="left", padx=(6, 0))
-        if IS_WINDOWS:
-            tk.Button(
-                top, text="Installer dans le menu contextuel",
-                command=self._install_menu, relief="groove", cursor="hand2",
-            ).pack(side="left", padx=(6, 0))
         # Bouton d'installation assistée d'Ollama : affiché seulement si le
         # diagnostic de démarrage ne détecte ni serveur ni installation.
         self.install_ollama_btn = tk.Button(
@@ -1104,9 +1130,12 @@ class ChatPoc(tk.Tk):
         """Panneau Modèles (ADR-9) : lecture S3 (modèles installés via GET
         /api/tags, profil machine par RAM TOTALE, recommandations 4/8/16 Go
         surchargeables) + actions S4 (téléchargement et suppression avec
-        validation explicite, radios chat/vision/traduction persistées en
-        config). L'architecture anglais + relais de traduction reste
-        identique quel que soit le modèle vision (E11a)."""
+        validation explicite, radios chat/vision/traduction) + UX S6
+        (retour terrain 31/12 : liste installée non éditable, téléchargement
+        par liste proposée, préréglage conseillé TEMPORAIRE enregistré par
+        le bouton « Enregistrer les rôles », menu contextuel ici). 
+        L'architecture anglais + relais de traduction reste identique quel
+        que soit le modèle vision (E11a)."""
         panel = tk.Toplevel(self)
         panel.title("Modèles")
         panel.configure(bg=BG)
@@ -1124,6 +1153,17 @@ class ChatPoc(tk.Tk):
         )
 
         state = {"profile": system_info.ram_profile(ram)}
+        # S6 (retour terrain 31/12) : les rôles choisis dans le panneau
+        # sont TEMPORAIRES ; ils ne sont écrits dans config.json qu'au
+        # clic sur « Enregistrer les rôles » en bas du panneau.
+        pending_roles = {
+            key: self.config.get(key) or ""
+            for key in (
+                "ollama_model_default",
+                "ollama_vision_model_default",
+                "ollama_translation_model_default",
+            )
+        }
         profile_label = tk.Label(machine, bg=BG, fg="#222", anchor="w")
         reco_text = tk.Text(machine, height=6, wrap="word", relief="flat", bg=BG)
 
@@ -1145,6 +1185,26 @@ class ChatPoc(tk.Tk):
                 command=lambda p=profile: (state.update(profile=p), show_profile()),
                 relief="groove", cursor="hand2",
             ).pack(side="left", padx=2)
+
+        def apply_preset():
+            """S6 : applique le préréglage conseillé du profil courant aux
+            radios des rôles (TEMPORAIRE : rien n'est enregistré). Les
+            marqueurs ← de la liste rafraîchissent au prochain fetch."""
+            preset = PROFILE_PRESETS.get(state["profile"], {})
+            if not preset:
+                status_label.config(text="Profil inconnu : pas de préréglage.")
+                return
+            for key, model in preset.items():
+                pending_roles[key] = model
+                role_vars[key].set(model)
+            status_label.config(
+                text=f"Préréglage {state['profile']} Go appliqué (non enregistré)"
+            )
+
+        tk.Button(
+            row, text="🧩 Préréglage conseillé", command=apply_preset,
+            relief="groove", cursor="hand2",
+        ).pack(side="left", padx=(10, 0))
         profile_label.pack(fill="x", padx=6)
         reco_text.pack(fill="x", padx=6, pady=(0, 6))
         show_profile()
@@ -1153,24 +1213,34 @@ class ChatPoc(tk.Tk):
             panel, text="Modèles installés (Ollama)", bg=BG, fg="#555"
         )
         models_frame.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        # S6 (retour terrain 31/12) : la liste des modèles installés est
+        # une LECTURE, pas une zone de saisie : texte non éditable sur
+        # fond gris (le rafraîchissement reste le seul moyen de la changer).
         models_text = tk.Text(
-            models_frame, height=8, wrap="word", relief="flat", bg="white"
+            models_frame, height=8, wrap="word", relief="flat",
+            bg="#e8e8e8", fg="#222",
         )
         models_text.pack(fill="both", expand=True, padx=6, pady=6)
+        models_text.configure(state="disabled")
         status_label = tk.Label(models_frame, text="", bg=BG, fg="#666", anchor="w")
 
         def show_models(models, error):
+            models_text.configure(state="normal")
             models_text.delete("1.0", "end")
             if error:
                 status_label.config(text=error)
                 models_text.insert("1.0", "Ollama ne répond pas.")
+                models_text.configure(state="disabled")
                 return
             status_label.config(text=f"{len(models)} modèle(s) installé(s)")
-            chat_model = self.config.get(
-                "ollama_model_default", ollama_setup.MODEL_DEFAULT
+            chat_model = pending_roles.get("ollama_model_default") or ollama_setup.MODEL_DEFAULT
+            vision_model = pending_roles.get("ollama_vision_model_default") or (
+                self.config.get("ollama_vision_model_default", "moondream")
             )
-            vision_model = poc_vision_model(self.config)
-            translation_model = poc_translation_model(self.config)
+            translation_model = pending_roles.get("ollama_translation_model_default") or (
+                self.config.get("ollama_translation_model_default")
+                or self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+            )
             lines = []
             for m in models:
                 marker = ""
@@ -1182,6 +1252,7 @@ class ChatPoc(tk.Tk):
                     marker = "  ← traduction"
                 lines.append(f"- {m['name']} ({m['size_gb']} Go sur disque){marker}")
             models_text.insert("1.0", "\n".join(lines) if lines else "Aucun modèle installé.")
+            models_text.configure(state="disabled")
             rebuild_roles(models)
 
         def refresh_models():
@@ -1216,10 +1287,13 @@ class ChatPoc(tk.Tk):
         action_row = tk.Frame(models_frame, bg=BG)
         action_row.pack(fill="x", padx=6, pady=(0, 6))
         tk.Label(action_row, text="Modèle :", bg=BG, fg="#555").pack(side="left")
-        model_entry = tk.Entry(action_row, width=18)
+        # S6 (retour terrain 31/12) : plus de saisie manuelle à l'aveugle :
+        # liste déroulante des modèles proposés (éditable, tout modèle
+        # Ollama reste saisissable à la main).
+        model_entry = ttk.Combobox(action_row, width=18, values=DOWNLOAD_SUGGESTIONS)
         model_entry.pack(side="left", padx=(4, 6))
-        model_entry.insert(
-            "0", self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+        model_entry.set(
+            self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
         )
         state["models"] = []
 
@@ -1303,22 +1377,27 @@ class ChatPoc(tk.Tk):
         ]
         role_vars = {key: tk.StringVar() for key, _ in ROLE_LABELS}
 
-        def persist_role(key):
+        def stage_role(key):
+            """S6 : un clic radio STAGE le choix dans pending_roles sans
+            écrire dans config.json ; « Enregistrer les rôles » décide."""
             model = role_vars[key].get()
             if not model:
                 return
-            self.config[key] = model
+            pending_roles[key] = model
+            label = dict(ROLE_LABELS)[key]
+            status_label.config(text=f"Rôle {label} → {model} (non enregistré)")
+
+        def save_roles():
+            """S6 (retour terrain 31/12) : seul ce bouton écrit les rôles
+            dans config.json ; fermer le panneau = choix abandonnés."""
             note = ""
             try:
-                save_config({key: model})
+                save_config(dict(pending_roles))
             except OSError as exc:
                 note = f" (échec de la sauvegarde en config : {exc})"
-            label = dict(ROLE_LABELS)[key]
-            # QA S4 : les marqueurs ← rôles de la liste suivent le choix
-            # immédiatement (rebuild depuis la dernière liste connue),
-            # puis le message de confirmation remplace le compteur.
+            self.config.update(pending_roles)
             show_models(state["models"], "")
-            status_label.config(text=f"Rôle {label} → {model}{note}")
+            status_label.config(text=f"Rôles enregistrés ✔{note}")
 
         def rebuild_roles(models):
             for child in roles_frame.winfo_children():
@@ -1339,19 +1418,28 @@ class ChatPoc(tk.Tk):
                     row, text=f"{label} :", bg=BG, fg="#555",
                     width=26, anchor="w",
                 ).pack(side="left")
-                current = self.config.get(key) or ""
+                current = pending_roles.get(key) or ""
                 role_vars[key].set(current if current in names else "")
                 for name in names:
                     tk.Radiobutton(
                         row, text=name, variable=role_vars[key], value=name,
-                        command=lambda k=key: persist_role(k),
+                        command=lambda k=key: stage_role(k),
                         bg=BG, anchor="w",
                     ).pack(side="left", padx=(0, 8))
                 if current and current not in names:
                     tk.Label(
-                        row, text=f"(actuel : {current}, absent)",
+                        row, text=f"(choisi : {current}, absent)",
                         bg=BG, fg="#a33", anchor="w",
                     ).pack(side="left")
+
+        # S6 : le bouton vit hors de roles_frame (rebuild_roles détruit les
+        # enfants du cadre à chaque rafraîchissement).
+        save_row = tk.Frame(panel, bg=BG)
+        save_row.pack(fill="x", padx=10, pady=(0, 8))
+        tk.Button(
+            save_row, text="💾 Enregistrer les rôles", command=save_roles,
+            relief="groove", cursor="hand2",
+        ).pack(side="left")
 
         # --- Réglages S5 (ADR-10) : prompt système, température, keep_alive ---
         settings_frame = tk.LabelFrame(panel, text="Réglages de réponse", bg=BG, fg="#555")
@@ -1438,6 +1526,28 @@ class ChatPoc(tk.Tk):
                 keep_row, text=label, variable=keep_var, value=value,
                 command=persist_keep_alive, bg=BG, anchor="w",
             ).pack(side="left", padx=(0, 8))
+
+        # --- Menu contextuel S6 : le bouton quitte la barre principale
+        # (retour terrain 31/12), il vit dans les paramètres. ---
+        if IS_WINDOWS:
+            menu_frame = tk.LabelFrame(
+                panel, text="Menu contextuel Windows", bg=BG, fg="#555"
+            )
+            menu_frame.pack(fill="x", padx=10, pady=(0, 8))
+            tk.Label(
+                menu_frame, bg=BG, fg="#666", anchor="w", wraplength=560,
+                justify="left",
+                text=(
+                    "« Installer » ajoute l'entrée « Discuter avec "
+                    f"{MENU_LABEL} » au clic droit sur un FICHIER dans "
+                    "l'Explorateur (le texte est chargé). Pour le texte "
+                    "sélectionné dans une application : Ctrl+Alt+M."
+                ),
+            ).pack(fill="x", padx=6, pady=(2, 0))
+            tk.Button(
+                menu_frame, text="Installer dans le menu contextuel",
+                command=self._install_menu, relief="groove", cursor="hand2",
+            ).pack(padx=6, pady=(0, 6))
 
         refresh_models()
 

@@ -1096,3 +1096,67 @@ def test_setx_survives_oem_output():
         "save_api_key_persistent doit decoder la sortie setx avec"
         " errors='replace' ( retour terrain 31/12 )"
     )
+
+
+# --- V1.2 S6 (retour terrain 31/12) : UX du panneau Modèles ---
+
+
+def test_download_suggestions_catalog():
+    """S6 : le catalogue de téléchargement cite les modèles documentés
+    dans les recommandations (system_info.RECOMMENDATIONS)."""
+    assert "gemma3:1b" in poc.DOWNLOAD_SUGGESTIONS
+    assert "moondream" in poc.DOWNLOAD_SUGGESTIONS
+    assert "mistral:7b" in poc.DOWNLOAD_SUGGESTIONS
+    assert all(isinstance(m, str) and m for m in poc.DOWNLOAD_SUGGESTIONS)
+
+
+def test_profile_presets_cover_roles_and_profiles():
+    """S6 : chaque profil 4/8/16 Go a un préréglage pour les trois rôles."""
+    role_keys = (
+        "ollama_model_default",
+        "ollama_vision_model_default",
+        "ollama_translation_model_default",
+    )
+    for profile in ("4", "8", "16"):
+        preset = poc.PROFILE_PRESETS[profile]
+        for key in role_keys:
+            assert preset.get(key), f"profil {profile} : {key} manquant"
+
+
+def test_models_panel_ux_s6():
+    """S6 : liste installés non éditable, combobox de téléchargement,
+    préréglage temporaire, bouton Enregistrer les rôles, menu contextuel
+    dans le panneau (source-scan, retour terrain 31/12)."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert 'state="disabled"' in source, "liste des installés en lecture seule"
+    assert "ttk.Combobox" in source, "téléchargement par liste proposée"
+    assert "Préréglage conseillé" in source, "préréglage des rôles par profil"
+    assert "Enregistrer les rôles" in source, "rôles persistés par le bouton"
+    assert "pending_roles" in source, "choix de rôles temporaires"
+    assert "Installer dans le menu contextuel" in source, (
+        "menu contextuel dans les paramètres"
+    )
+    build_source = inspect.getsource(poc.ChatPoc._build_ui)
+    assert "Installer dans le menu contextuel" not in build_source, (
+        "le bouton quitte la barre principale (retour terrain 31/12)"
+    )
+
+
+def test_models_panel_roles_button_persists_not_radios():
+    """S6 : un clic radio STAGE le choix (pending_roles), seul « Enregistrer
+    les rôles » appelle save_config. Le préréglage ne sauvegarde pas non
+    plus (source-scan)."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "def stage_role" in source, "le clic radio stage le choix"
+    assert "def save_roles" in source, "le bouton Enregistrer écrit la config"
+    assert "save_config(dict(pending_roles))" in source, (
+        "seul Enregistrer les rôles écrit les trois rôles d'un coup"
+    )
+    stage_source = source.split("def stage_role", 1)[1].split("def ", 1)[0]
+    assert "save_config" not in stage_source, (
+        "le clic radio ne doit PLUS écrire dans config.json (S6)"
+    )
+    preset_source = source.split("def apply_preset", 1)[1].split("def ", 1)[0]
+    assert "save_config" not in preset_source, (
+        "le préréglage conseillé ne sauvegarde pas sans le bouton"
+    )

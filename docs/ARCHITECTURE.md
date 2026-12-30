@@ -101,20 +101,29 @@ explicite, persisté dans config.json).
 ### ADR-9 : panneau Modèles (fenêtre Tk Toplevel)
 - Décision : bouton ⚙️ ouvrant une fenêtre avec deux sections :
   **Modèles** : liste des modèles installés via GET `/api/tags` (API
-  officielle Ollama, timeout court), rafraîchissable ; téléchargement via
-  `ollama pull` (flux ollama_setup existant, validation explicite) ;
-  suppression via `ollama rm` (validation explicite) ; radios : modèle de
-  chat / modèle vision / modèle de traduction (le relais vision). Profil
-  machine détecté via la RAM totale (`GlobalMemoryStatusEx`, prototypes
-  64 bits posés, structure MEMORYSTATUSEX explicite) : recommandations
-  4 / 8 / 16 Go affichées, profil surchargeable. **Réglages** : voir
-  ADR-10.
+  officielle Ollama, timeout court), rafraîchissable, en LECTURE SEULE
+  (S6) ; téléchargement via `ollama pull` (flux ollama_setup existant,
+  validation explicite) depuis une liste de modèles proposés, éditable
+  (S6) ; suppression via `ollama rm` (validation explicite) ; radios :
+  modèle de chat / modèle vision / modèle de traduction (le relais
+  vision), choix TEMPORAIRE (S6 : `pending_roles`), persisté uniquement
+  par le bouton « Enregistrer les rôles » ; bouton « Préréglage
+  conseillé » (S6) qui pré-sélectionne les rôles du profil machine.
+  Profil machine détecté via la RAM totale (`GlobalMemoryStatusEx`,
+  prototypes 64 bits posés, structure MEMORYSTATUSEX explicite) :
+  recommandations 4 / 8 / 16 Go affichées, profil surchargeable.
+  **Réglages** : voir ADR-10. **Menu contextuel Windows** (S6) : le
+  bouton d'installation vit dans le panneau, plus dans la barre
+  principale (retour terrain 31/12).
 - Justification : /api/tags = zéro dépendance, tout reste local ; le
   profil machine rend les conseils honnêtes ( RAM totale, pas la RAM
   libre ) ; l'architecture anglais + relais de traduction est conservée
-  quel que soit le modèle vision choisi (E11a précisé le 30/12).
+  quel que soit le modèle vision choisi (E11a précisé le 30/12) ;
+  l'utilisateur garde la maîtrise : rien n'est écrit dans config.json
+  sans un clic explicite (retour terrain 31/12).
 - Alternative écartée : parse de la sortie CLI (fragile), bibliothèque
-  ollama-python (dépendance inutile).
+  ollama-python (dépendance inutile), persistance immédiate des radios
+  (rejetée en S6 : l'écriture config doit être explicite).
 
 ### ADR-10 : réglages de réponse (E11d)
 - Décision : prompt système éditable (prérempli du défaut), température
