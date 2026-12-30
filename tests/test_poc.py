@@ -1186,3 +1186,10 @@ def test_send_vision_translation_relay_only_local():
     assert (
         'if reply_text and images and backend == "ollama":' in source
     ), "le relais de traduction doit être conditionné au backend local"
+
+
+def test_empty_reply_notice_cloud_vision_is_generic():
+    """QA S7 : réponse vide en vision CLOUD = message générique (le
+    message image parle du « modèle vision local », faux en cloud)."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert 'empty_reply_notice(bool(images) and backend == "ollama")' in source

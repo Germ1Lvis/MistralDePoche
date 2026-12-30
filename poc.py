@@ -1873,7 +1873,10 @@ class ChatPoc(tk.Tk):
                 # Réponse vide (retour terrain lot 1) : dire ce qui se passe
                 # au lieu d'un « Réponse terminée » seul, et ne pas polluer
                 # l'historique avec une réponse vide.
-                notice = empty_reply_notice(bool(images))
+                # QA S7 : le message « modèle vision local » ne convient
+                # qu'à la vision locale ; en vision cloud on affiche le
+                # message générique.
+                notice = empty_reply_notice(bool(images) and backend == "ollama")
                 self.after(0, self._clear_thinking)
                 self.after(0, lambda: self._append(notice, "error"))
             elapsed = time.time() - started
