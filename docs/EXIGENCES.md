@@ -83,6 +83,16 @@ Découpée honnêtement selon la faisabilité réelle :
   modèles plus ou moins gros. Sert aussi le cas réel de Germain : un PC qui
   passe de 8 à 16 Go peut se permettre mistral:7b ou gemma3:4b certains jours.
   Placé en V1.2 (Transparence : savoir à qui l'on parle, et le choisir).
+  Précision 30/12 (retour terrain du relais vision) : le choix inclut le
+  modèle VISION (moondream par défaut ; gemma3:4b multimodal en option
+  activable explicitement pour les profils 16 Go et plus, l'utilisateur
+  assume la RAM). L'architecture anglais + relais de traduction local est
+  CONSERVÉE quel que soit le modèle vision : les invitations et réponses du
+  modèle vision restent en anglais, la traduction en français se fait par
+  le modèle de chat local (pipeline validé terrain le 30/12) ; sur un
+  profil 16 Go, la traduction peut passer par un modèle de chat plus gros.
+  Prérequis technique noté : l'exe doit lire config.json à côté de lui
+  (aujourd'hui le modèle vision y est figé sur moondream).
 - **E11b - Thème clair / sombre (faisable à 100 %)** : palette de couleurs
   dans la configuration, bascule sans redémarrage si possible.
   Placé en V1.5 (Confort).
