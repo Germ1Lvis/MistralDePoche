@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 from pathlib import Path
 
 DEFAULT_CONFIG = {
@@ -19,11 +20,51 @@ VALID_BACKENDS = {"auto", "mistral", "ollama"}
 
 
 def project_root() -> Path:
+    """Dossier de référence de la config (ADR-7, story S1).
+
+    En exe (PyInstaller) : le dossier de l'exécutable, pour que
+    config.json vive à côté de l'exe (esprit portable, E13a). Le dossier
+    temporaire d'extraction _MEIxxxx ne convient pas : il change à chaque
+    lancement, la config y était perdue et le modèle vision restait figé
+    (découverte du 30/12).
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent
 
 
+def _directory_writable(directory: Path) -> bool:
+    """Sonde d'écriture : le dossier accepte-t-il la création de fichiers."""
+    try:
+        probe = directory / ".mdp-write-probe"
+        probe.write_text("", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _fallback_root() -> Path:
+    """Repli quand le dossier de l'exe n'est pas inscriptible (ex: Program
+    Files) : %APPDATA%\\MistralDePoche, puis le dossier utilisateur."""
+    base = os.environ.get("APPDATA") or str(Path.home())
+    return Path(base) / "MistralDePoche"
+
+
 def config_path() -> Path:
-    return project_root() / CONFIG_FILENAME
+    """Chemin de config.json (ADR-7).
+
+    Script : dossier du code. Exe : à côté de l'exécutable, repli
+    %APPDATA%\\MistralDePoche si ce dossier n'est pas inscriptible
+    (une config déjà présente à côté de l'exe reste utilisée : la lire
+    ne demande pas d'écrire).
+    """
+    primary = project_root() / CONFIG_FILENAME
+    if not getattr(sys, "frozen", False):
+        return primary
+    if primary.is_file() or _directory_writable(project_root()):
+        return primary
+    return _fallback_root() / CONFIG_FILENAME
 
 
 def load_config() -> dict:
@@ -41,7 +82,9 @@ def load_config() -> dict:
 def save_config(config: dict) -> None:
     merged = load_config()
     merged.update(config)
-    with open(config_path(), "w", encoding="utf-8") as f:
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(merged, f, indent=2, ensure_ascii=False)
 
 

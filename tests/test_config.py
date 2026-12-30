@@ -54,3 +54,67 @@ def test_resolve_backend_invalid():
         assert "Backend inconnu" in str(exc)
     else:
         raise AssertionError("ValueError attendue")
+
+
+def test_config_next_to_exe_when_frozen(tmp_path, monkeypatch):
+    """S1 (ADR-7) : en exe, config.json vit a cote de l'executable,
+    pas dans le dossier temporaire PyInstaller (qui change a chaque
+    lancement : la config y etait perdue, modele vision fige)."""
+    exe = tmp_path / "MistralDePoche.exe"
+    exe.write_text("fake", encoding="utf-8")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    assert config.project_root() == tmp_path
+    assert config.config_path() == tmp_path / "config.json"
+
+
+def test_config_falls_back_to_appdata_when_exe_dir_readonly(tmp_path, monkeypatch):
+    """S1 (ADR-7) : dossier de l'exe non inscriptible ( ex: Program
+    Files ) -> repli %APPDATA%\\MistralDePoche."""
+    exe = tmp_path / "prog" / "MistralDePoche.exe"
+    exe.parent.mkdir()
+    exe.write_text("fake", encoding="utf-8")
+    appdata = tmp_path / "appdata"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setattr(config, "_directory_writable", lambda d: False)
+    assert config.config_path() == appdata / "MistralDePoche" / "config.json"
+
+
+def test_existing_config_next_to_exe_is_used_even_if_readonly_dir(tmp_path, monkeypatch):
+    """S1 : une config deja presente a cote de l'exe reste UTILISEE :
+    la lire ne demande pas d'ecrire (repli seulement si absente et
+    dossier non inscriptible)."""
+    exe = tmp_path / "MistralDePoche.exe"
+    exe.write_text("fake", encoding="utf-8")
+    (tmp_path / "config.json").write_text(json.dumps({"backend": "mistral"}), encoding="utf-8")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    monkeypatch.setattr(config, "_directory_writable", lambda d: False)
+    assert config.config_path() == tmp_path / "config.json"
+    assert config.load_config()["backend"] == "mistral"
+
+
+def test_save_config_roundtrip_next_to_exe(tmp_path, monkeypatch):
+    """S1 : ecriture puis relecture au meme endroit, a cote de l'exe."""
+    exe = tmp_path / "MistralDePoche.exe"
+    exe.write_text("fake", encoding="utf-8")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    config.save_config({"backend": "mistral"})
+    assert (tmp_path / "config.json").is_file()
+    cfg = config.load_config()
+    assert cfg["backend"] == "mistral"
+    assert cfg["ollama_model_default"] == config.DEFAULT_CONFIG["ollama_model_default"]
+
+
+def test_directory_writable_probe(tmp_path, monkeypatch):
+    """S1 : la sonde d'ecriture detecte un dossier inscriptible."""
+    assert config._directory_writable(tmp_path) is True
+
+    def fail(self, data, encoding=None):
+        raise OSError("lecture seule")
+
+    monkeypatch.setattr(Path, "write_text", fail)
+    assert config._directory_writable(tmp_path) is False

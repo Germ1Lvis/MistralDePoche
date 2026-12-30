@@ -79,6 +79,14 @@ Le dossier `agents/` livré contient des exemples : `mistral_base.json`, `redact
 
 Configuration (`config.json`, créé au premier lancement) :
 
+**Où vit `config.json` ?** (V1.2)
+
+- En exe : à côté de `MistralDePoche.exe` (esprit portable, clé USB friendly).
+- Si le dossier de l'exe n'est pas inscriptible (ex : `Program Files`) et qu'aucune config n'y existe déjà : repli vers `%APPDATA%\MistralDePoche\config.json`, puis le dossier utilisateur.
+- Une `config.json` déjà présente à côté de l'exe est toujours lue, même si le dossier est en lecture seule.
+- Absente ? Les défauts ci-dessous s'appliquent, rien à faire.
+- En script (repo cloné) : à la racine du projet.
+
 ```json
 {
   "backend": "auto",
