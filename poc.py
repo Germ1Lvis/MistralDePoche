@@ -1,4 +1,4 @@
-"""POC exécutable MistralDePoche : micro-fonctions de base uniquement.
+"""MistralDePoche : assistant Mistral portable (chat, fichiers, images).
 
 - capture de la sélection (Ctrl+C simulé sur Windows, presse-papier restauré),
   avec repli sur le contenu actuel du presse-papier
@@ -10,17 +10,20 @@
 - installation assistée d'Ollama proposée (chaque étape validée explicitement)
 - clé API : saisie en session, avec option d'enregistrement setx (Windows)
 - raccourci global Ctrl+Alt+M (état affiché au démarrage : actif ou erreur)
-- bouton « Joindre un fichier » : txt, md, docx (pdf à venir), texte injecté
-  dans la discussion ; clic droit sur un fichier dans l'Explorateur = pareil
+- bouton « Joindre un fichier » : txt, md, pdf (pypdf), docx, py, json, csv,
+  log, texte injecté dans la discussion ; clic droit sur un fichier dans
+  l'Explorateur = pareil
+- images : fichier joint ou presse-papier (« Coller une image »), analyse
+  LOCALE via le modèle vision Ollama (jamais envoyées en ligne)
 - gestion de la conversation : « 🧹 Nouvelle conversation » (efface tout) et
   « ↩️ Retirer le dernier échange » (le modèle oublie la dernière question)
 
-Hors périmètre POC (à ajuster plus tard) : choix d'agent, prompts contextuels
-par application, injection dans la sélection, lecture des pdf et images,
+Hors périmètre V1 (à ajuster plus tard) : choix d'agent, prompts contextuels
+par application, injection dans la sélection, OCR des pdf scannés,
 plusieurs conversations conservées.
 
-Usage : MistralDePoche-POC.exe [--text "..."] [--no-capture] [--install-menu]
-        MistralDePoche-POC.exe chemin/vers/fichier.txt
+Usage : MistralDePoche.exe [--text "..."] [--no-capture] [--install-menu]
+        MistralDePoche.exe chemin/vers/fichier.txt
 """
 
 import argparse
@@ -37,13 +40,25 @@ import requests
 
 from context_menu import COMMAND_KEY, MENU_KEY, MENU_LABEL
 from mistraldepoche import ollama_setup
-from mistraldepoche.backends import chat
+from mistraldepoche.backends import chat, chat_ollama
+from mistraldepoche import capture as capture_mod
 from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
 from mistraldepoche.config import load_config, mistral_api_key, resolve_backend
 
+# Version affichée dans le titre de la fenêtre (V1.1 = lecture riche).
+APP_VERSION = "1.1"
+
 SYSTEM_PROMPT = (
     "Tu es Mistral, un assistant utile, direct et bienveillant. "
-    "Réponds en français par défaut, sauf si l'utilisateur écrit dans une autre langue."
+    "Réponds en français par défaut, sauf si l'utilisateur écrit dans une autre "
+    "langue ou demande explicitement une réponse dans une autre langue "
+    "(par exemple pour une traduction : réponds dans la langue cible demandée)."
+)
+
+SYSTEM_PROMPT_VISION = (
+    "You analyze images for the user, locally on their machine. "
+    "Always answer in English. Be factual and concise: describe what "
+    "you see and say what you cannot read or identify."
 )
 
 MODEL_CLOUD = "mistral-small-latest"
@@ -57,19 +72,102 @@ MIN_HEIGHT = 480
 
 
 def poc_model(config: dict, backend: str) -> str:
-    """Modèle utilisé par le POC selon le backend effectif."""
+    """Modèle utilisé selon le backend effectif."""
     if backend == "ollama":
         return config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
     return MODEL_CLOUD
 
 
-def build_messages(selected_text: str, history: list, user_text: str) -> list:
+def poc_vision_model(config: dict) -> str:
+    """Modèle vision local (analyse d'images), via Ollama uniquement."""
+    return config.get("ollama_vision_model_default", "moondream")
+
+
+def build_vision_messages(user_text: str, images: list = None) -> list:
+    """Messages pour une demande d'analyse d'image (modèle vision local).
+
+    Retour terrain 30/12 : moondream forcé en français répondait vide ou
+    « !!! ». L'anglais est SA langue naturelle (légendes d'entraînement) :
+    on le laisse répondre en anglais, puis le petit modèle de chat local
+    traduit (voir translate_vision_reply). Toujours PAS d'historique
+    (contexte 2K), question courte, image attachée au message user.
+    """
+    messages = [{"role": "system", "content": SYSTEM_PROMPT_VISION}]
+    question = (user_text or "").strip() or "Describe this image in detail."
+    user_message = {"role": "user", "content": question}
+    if images:
+        user_message["images"] = list(images)
+    messages.append(user_message)
+    return messages
+
+
+def translate_vision_reply(config: dict, text: str) -> tuple:
+    """Traduit en français la réponse (anglaise) du modèle vision.
+
+    Relais local (retour terrain 30/12) : moondream décrit en anglais, le
+    petit modèle de chat local (gemma3:1b) traduit. La description d'une
+    image est une donnée locale : elle ne part JAMAIS vers le cloud, le
+    relais appelle donc directement le backend Ollama. Retourne
+    (traduction, erreur), l'erreur vaut '' quand tout va bien.
+    """
+    system = (
+        "Tu es traducteur. Tu traduis fidèlement vers le français, "
+        "sans commenter, sans reformuler."
+    )
+    question = (
+        "Traduis en français ce texte, c'est la description d'une "
+        "image faite par un modèle de vision. Réponds UNIQUEMENT avec "
+        "la traduction.\n\n" + text
+    )
+    try:
+        translated = chat_ollama(
+            config=config,
+            model=poc_model(config, "ollama"),
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": question},
+            ],
+        )
+    except Exception as exc:
+        return "", f"traduction impossible : {exc}"
+    translated = translated.strip()
+    if not translated:
+        return "", "traduction vide du modèle local"
+    return translated, ""
+
+
+def empty_reply_notice(has_images: bool) -> str:
+    """Message affiché quand le modèle répond une chaîne vide.
+
+    Retour terrain lot 1 : moondream, quand il ne sait pas quoi dire d'une
+    image, renvoie parfois une réponse vide et l'interface n'affichait que
+    « Réponse terminée ». On rend l'échec visible et actionnable.
+    """
+    if has_images:
+        return (
+            "⚠️ Réponse vide : le modèle vision local n'a rien dit sur cette "
+            "image. Reformulez la question (ex. « Décris cette image en "
+            "détail ») ou joignez une image plus simple.\n\n"
+        )
+    return (
+        "⚠️ Réponse vide : le modèle n'a rien répondu. Reformulez la question "
+        "ou relancez.\n\n"
+    )
+
+
+def build_messages(
+    selected_text: str, history: list, user_text: str, images: list = None
+) -> list:
     """Construit la liste de messages envoyée au backend.
 
     Important : le contexte (sélection ou fichier joint) est FUSIONNÉ dans
     le message system principal. L'API Mistral n'honore pas un deuxième
     message "system" séparé : le contexte serait silencieusement perdu et
     le modèle répondrait comme s'il n'avait rien reçu (retour terrain n°7).
+
+    Les images (base64) ne sont attachées qu'au DERNIER message user : le
+    format est celui de l'API Ollama (champ "images" par message). Elles ne
+    partent jamais vers le cloud (voir backends.strip_images).
     """
     system = SYSTEM_PROMPT
     if selected_text:
@@ -79,7 +177,10 @@ def build_messages(selected_text: str, history: list, user_text: str) -> list:
         )
     messages = [{"role": "system", "content": system}]
     messages.extend(history)
-    messages.append({"role": "user", "content": user_text})
+    user_message = {"role": "user", "content": user_text}
+    if images:
+        user_message["images"] = list(images)
+    messages.append(user_message)
     return messages
 
 
@@ -150,22 +251,48 @@ VK_CONTROL = 0x11
 VK_MENU = 0x12
 VK_M = 0x4D
 WM_KEYDOWN = 0x0100
+# Avec Alt maintenu, Windows livre WM_SYSKEYDOWN au hook bas niveau,
+# pas WM_KEYDOWN : Ctrl+Alt+M n'etait jamais vu (retour terrain lot 1).
+WM_SYSKEYDOWN = 0x0104
 WH_KEYBOARD_LL = 13
+# RegisterHotKey : API officielle des raccourcis globaux (méthode
+# principale ; le hook clavier reste en repli). Retour terrain lot 1 :
+# SetWindowsHookExW refusé par Windows (antivirus et hooks d'exe non
+# signé), RegisterHotKey passe car c'est l'API standard des raccourcis.
+WM_HOTKEY = 0x0312
+MOD_ALT = 0x0001
+MOD_CONTROL = 0x0002
+HOTKEY_ID = 1
 
 
 def read_file_text(path: str, max_chars: int = 60000) -> tuple:
-    """Lit le texte d'un fichier joint (txt, md, docx...). Retourne (texte, erreur).
+    """Lit le texte d'un fichier joint (txt, md, pdf, docx...). Retourne (texte, erreur).
 
     L'erreur vaut '' quand tout va bien. docx est lu sans dépendance via
-    zipfile (word/document.xml). Les fichiers plus longs que max_chars sont
-    tronqués : le modèle ne reçoit que le début.
+    zipfile (word/document.xml), pdf via pypdf. Les fichiers plus longs que
+    max_chars sont tronqués : le modèle ne reçoit que le début.
     """
     p = Path(path)
     if not p.is_file():
         return "", f"fichier introuvable : {path}"
     suffix = p.suffix.lower()
     try:
-        if suffix == ".docx":
+        if suffix == ".pdf":
+            try:
+                from pypdf import PdfReader
+            except ImportError:
+                return "", "pdf non lisible : module pypdf absent du build"
+            reader = PdfReader(str(p))
+            parts = []
+            for page in reader.pages:
+                parts.append(page.extract_text() or "")
+            text = "\n".join(parts)
+            if not text.strip() and reader.pages:
+                return "", (
+                    "le pdf ne contient pas de texte lisible "
+                    "(pdf scanné ? l'OCR n'est pas pris en charge)"
+                )
+        elif suffix == ".docx":
             import re
             import zipfile
 
@@ -190,7 +317,7 @@ def read_file_text(path: str, max_chars: int = 60000) -> tuple:
                 except UnicodeDecodeError:
                     continue
         else:
-            return "", f"type non lu pour l'instant : {suffix} (txt, md, docx ; pdf à venir)"
+            return "", f"type non lu pour l'instant : {suffix} (txt, md, pdf, docx, images)"
     except Exception as exc:
         return "", f"lecture impossible : {exc}"
     text = text.strip()
@@ -201,14 +328,84 @@ def read_file_text(path: str, max_chars: int = 60000) -> tuple:
     return text, ""
 
 
-def start_global_hotkey(app):
-    """Raccourci global Ctrl+Alt+M (Windows, hook clavier bas niveau via ctypes).
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif", ".tif", ".tiff", ".jfif"}
 
-    Le hook vit dans un thread dédié avec sa propre boucle de messages
-    Windows : c'est la condition pour que Windows livre les événements du
-    hook, indépendamment de la boucle Tk. Le callback appelle app.on_hotkey
-    via app.after(). Retourne l'état à garder en vie (avec la clé
-    "installed"), ou None hors Windows.
+
+def read_image_b64(path: str, max_side: int = 1024) -> tuple:
+    """Lit une image et retourne (base64_png, erreur), prête pour Ollama.
+
+    L'image est réduite à max_side pixels de côté (économie de RAM et de
+    réseau local : moondream n'a pas besoin d'une photo pleine résolution).
+    """
+    p = Path(path)
+    if not p.is_file():
+        return "", f"fichier introuvable : {path}"
+    if p.suffix.lower() not in IMAGE_SUFFIXES:
+        return "", f"type d'image non lu pour l'instant : {p.suffix.lower()}"
+    try:
+        import base64
+        import io
+
+        from PIL import Image
+    except ImportError:
+        return "", "images non lisibles : module Pillow absent du build"
+    try:
+        with Image.open(p) as img:
+            img = img.convert("RGB")
+            img.thumbnail((max_side, max_side))
+            buffer = io.BytesIO()
+            img.save(buffer, format="PNG")
+        return base64.b64encode(buffer.getvalue()).decode("ascii"), ""
+    except Exception as exc:
+        return "", f"lecture impossible : {exc}"
+
+
+def clipboard_image_b64(max_side: int = 1024) -> tuple:
+    """Image du presse-papiers Windows -> (base64_png, erreur).
+
+    Accepte une image copiée (capture, copie d'une image) ou un fichier
+    image copié dans l'Explorateur (premier fichier image trouvé).
+    """
+    if not IS_WINDOWS:
+        return "", "presse-papiers image : Windows uniquement pour l'instant"
+    try:
+        from PIL import ImageGrab
+    except ImportError:
+        return "", "images non lisibles : module Pillow absent du build"
+    grabbed = ImageGrab.grabclipboard()
+    if grabbed is None:
+        return "", "aucune image dans le presse-papiers"
+    import io
+
+    if isinstance(grabbed, list):
+        # Fichiers copiés dans l'Explorateur : premier fichier image.
+        for candidate in grabbed:
+            if Path(candidate).suffix.lower() in IMAGE_SUFFIXES:
+                return read_image_b64(candidate, max_side=max_side)
+        return "", "aucun fichier image (png, jpg...) dans le presse-papiers"
+    try:
+        import base64
+
+        from PIL import Image
+
+        img = grabbed.convert("RGB")
+        img.thumbnail((max_side, max_side))
+        buffer = io.BytesIO()
+        img.save(buffer, format="PNG")
+        return base64.b64encode(buffer.getvalue()).decode("ascii"), ""
+    except Exception as exc:
+        return "", f"lecture impossible : {exc}"
+
+
+def start_global_hotkey(app):
+    """Raccourci global Ctrl+Alt+M (Windows, via ctypes).
+
+    Méthode principale : RegisterHotKey, l'API officielle des raccourcis
+    globaux. Repli : hook clavier bas niveau (WH_KEYBOARD_LL). Les deux
+    vivent dans un thread dédié avec sa propre boucle de messages
+    Windows. Le callback / WM_HOTKEY appelle app.on_hotkey via
+    app.after(). Retourne l'état à garder en vie (avec les clés
+    "installed", "method", "error"), ou None hors Windows.
     """
     if not IS_WINDOWS:
         return None
@@ -229,12 +426,14 @@ def start_global_hotkey(app):
             ("dwExtraInfo", ULONG_PTR),
         ]
 
-    user32 = ctypes.windll.user32
-    state = {"hook": None, "proc": None, "installed": False, "error": ""}
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    state = {"hook": None, "proc": None, "installed": False, "method": "", "error": ""}
 
     def callback(code, wParam, lParam):
         try:
-            if code == 0 and wParam == WM_KEYDOWN:
+            # Alt maintenu => WM_SYSKEYDOWN : tester les deux, sinon
+            # Ctrl+Alt+M passe inapercu du hook (retour terrain lot 1).
+            if code == 0 and wParam in (WM_KEYDOWN, WM_SYSKEYDOWN):
                 kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
                 ctrl = user32.GetAsyncKeyState(VK_CONTROL) & 0x8000
                 alt = user32.GetAsyncKeyState(VK_MENU) & 0x8000
@@ -244,24 +443,68 @@ def start_global_hotkey(app):
             pass
         return user32.CallNextHookEx(state["hook"], code, wParam, lParam)
 
+    # LRESULT fait 64 bits : c_long (32 bits) tronquerait la valeur de
+    # retour sur un process 64 bits.
+    user32.CallNextHookEx.restype = ctypes.c_ssize_t
     state["proc"] = ctypes.WINFUNCTYPE(
-        ctypes.c_long, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
+        ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM
     )(callback)
 
     def runner():
+        # Méthode 1 : RegisterHotKey. WM_HOTKEY arrive dans la boucle de
+        # messages du thread. C'est l'API standard des raccourcis globaux :
+        # pas de surveillance de toutes les touches, donc pas de raison
+        # pour un antivirus de la bloquer.
+        registered = False
+        hotkey_err = 0
         try:
-            hmod = ctypes.windll.kernel32.GetModuleHandleW(None)
-            state["hook"] = user32.SetWindowsHookExW(WH_KEYBOARD_LL, state["proc"], hmod, 0)
+            registered = bool(
+                user32.RegisterHotKey(None, HOTKEY_ID, MOD_CONTROL | MOD_ALT, VK_M)
+            )
+            if registered:
+                state["installed"] = True
+                state["method"] = "RegisterHotKey"
+            else:
+                hotkey_err = ctypes.get_last_error()
         except Exception as exc:
-            state["error"] = str(exc)
+            state["error"] = f"RegisterHotKey : {exc}"
             return
-        if not state["hook"]:
-            state["error"] = "SetWindowsHookExW a échoué (hook refusé par Windows)"
-            return
-        state["installed"] = True
+        if not registered:
+            # Méthode 2 (repli) : hook clavier bas niveau. Souvent refusé
+            # par Windows/antivirus pour un exe non signé (retour terrain).
+            # Prototypes 64 bits (revue QA lot 1) : HMODULE est une vraie
+            # adresse 64 bits, le restype par défaut (int 32 bits) le
+            # tronquerait, même classe de bug que le presse-papiers
+            # (retour terrain 29/12). HHOOK est un handle USER garanti
+            # 32 bits par Windows, mais on pose le restype par uniformité.
+            try:
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.GetModuleHandleW.restype = ctypes.c_void_p
+                kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+                user32.SetWindowsHookExW.restype = ctypes.c_void_p
+                hmod = kernel32.GetModuleHandleW(None)
+                state["hook"] = user32.SetWindowsHookExW(
+                    WH_KEYBOARD_LL, state["proc"], hmod, 0
+                )
+            except Exception as exc:
+                state["error"] = f"RegisterHotKey (erreur {hotkey_err}) puis hook : {exc}"
+                return
+            if not state["hook"]:
+                hook_err = ctypes.get_last_error()
+                state["error"] = (
+                    f"RegisterHotKey a échoué (erreur Windows {hotkey_err}) et "
+                    f"SetWindowsHookExW a échoué (erreur Windows {hook_err} ; "
+                    "les antivirus bloquent souvent les hooks clavier des "
+                    "exes non signés, vérifie la protection en temps réel)"
+                )
+                return
+            state["installed"] = True
+            state["method"] = "hook clavier"
         msg = wintypes.MSG()
-        # Boucle de messages : tant qu'elle vit, le hook reçoit les touches.
+        # Boucle de messages : tant qu'elle vit, le raccourci vit.
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+            if registered and msg.message == WM_HOTKEY:
+                app.after(0, app.on_hotkey)
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
 
@@ -270,10 +513,37 @@ def start_global_hotkey(app):
     return state
 
 
+def _debug_log_path() -> Path:
+    """Log de débogage (retour terrain 29/12) : suit chaque étape de la
+    capture (raccourci, presse-papiers, Ctrl+C simulé) pour diagnostiquer
+    les pannes « aucune sélection détectée ». À côté de l'exe, repli
+    %TEMP%. Fichier texte pur, supprimable à tout moment."""
+    if getattr(sys, "frozen", False):
+        try:
+            return Path(sys.executable).with_name("MistralDePoche.debug.log")
+        except OSError:
+            pass
+    import tempfile
+
+    return Path(tempfile.gettempdir()) / "MistralDePoche.debug.log"
+
+
+def _debug_trace(message: str) -> None:
+    try:
+        with open(_debug_log_path(), "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except OSError:
+        pass
+
+
+# Brancher la trace de capture.py sur notre log (voir capture.TRACE).
+capture_mod.TRACE = _debug_trace
+
+
 def _error_log_path() -> Path:
     if getattr(sys, "frozen", False):
         try:
-            path = Path(sys.executable).with_name("MistralDePoche-POC.error.log")
+            path = Path(sys.executable).with_name("MistralDePoche.error.log")
             with open(path, "a", encoding="utf-8"):
                 pass
             return path
@@ -281,7 +551,7 @@ def _error_log_path() -> Path:
             pass
     import tempfile
 
-    return Path(tempfile.gettempdir()) / "MistralDePoche-POC.error.log"
+    return Path(tempfile.gettempdir()) / "MistralDePoche.error.log"
 
 
 def log_exception(exc_type, exc, tb) -> None:
@@ -290,6 +560,10 @@ def log_exception(exc_type, exc, tb) -> None:
     Appelé par sys.excepthook, threading.excepthook ET report_callback_exception
     (les exceptions des callbacks Tk ne passent pas par sys.excepthook).
     """
+    if exc_type is KeyboardInterrupt:
+        # Ctrl+C dans la console = arrêt demandé par l'utilisateur, pas un
+        # crash (retour terrain 30/12) : ni error.log ni boîte de dialogue.
+        return
     import traceback
 
     path = None
@@ -303,7 +577,7 @@ def log_exception(exc_type, exc, tb) -> None:
     if getattr(sys, "frozen", False):
         try:
             messagebox.showerror(
-                "MistralDePoche-POC",
+                "MistralDePoche",
                 f"Erreur : {exc}\n\nTraceback enregistrée dans :\n{path or '(indisponible)'}",
             )
         except Exception:
@@ -374,6 +648,7 @@ class ChatPoc(tk.Tk):
         self.config = load_config()
         self.backend = resolve_backend(self.config)
         self.history: list = []
+        self.attached_images: list = []  # [{"name": ..., "b64": ...}, ...]
         self._build_ui()
         self._center_and_show()
         threading.Thread(target=self._status_check, daemon=True).start()
@@ -390,14 +665,20 @@ class ChatPoc(tk.Tk):
 
         def report():
             installed = bool(self._hotkey and self._hotkey.get("installed"))
+            method = (self._hotkey or {}).get("method", "")
+            error = (self._hotkey or {}).get("error", "")
+            _debug_trace(
+                f"raccourci au démarrage : actif={installed}, "
+                f"méthode={method or '?'}, erreur={error or 'aucune'}"
+            )
             if installed:
                 self._append(
                     "Raccourci global Ctrl+Alt+M actif ✔ "
-                    "(sélectionne du texte n'importe où, puis Ctrl+Alt+M)\n",
+                    f"(via {method or 'Windows'} ; "
+                    "sélectionne du texte n'importe où, puis Ctrl+Alt+M)\n",
                     "meta",
                 )
             else:
-                error = (self._hotkey or {}).get("error", "")
                 detail = f" : {error}" if error else ""
                 self._append(
                     f"⚠ Raccourci Ctrl+Alt+M NON actif{detail}\n", "error",
@@ -409,7 +690,7 @@ class ChatPoc(tk.Tk):
         log_exception(exc, val, tb)
 
     def _build_ui(self):
-        self.title("MistralDePoche — POC")
+        self.title(f"MistralDePoche V{APP_VERSION}")
         self.configure(bg=BG)
         self.attributes("-topmost", True)
 
@@ -491,6 +772,13 @@ class ChatPoc(tk.Tk):
             tools, text="↩️ Retirer le dernier échange",
             command=self._forget_last, relief="groove", cursor="hand2",
         ).pack(side="left", padx=(6, 0))
+        if IS_WINDOWS:
+            tk.Button(
+                tools, text="📷 Coller une image",
+                command=self._paste_image, relief="groove", cursor="hand2",
+            ).pack(side="left", padx=(6, 0))
+        self.images_label = tk.Label(tools, bg=BG, fg="#7b2d8b")
+        self.images_label.pack(side="right")
 
         bottom = tk.Frame(self, bg=BG)
         bottom.pack(fill="x", padx=12, pady=(2, 10))
@@ -585,7 +873,7 @@ class ChatPoc(tk.Tk):
         threading.Thread(target=self._status_check, daemon=True).start()
 
     def _ask_yesno(self, text: str) -> bool:
-        """Question modale toujours visible : la fenêtre POC est topmost et
+        """Question modale toujours visible : la fenêtre est topmost et
         les boîtes de dialogue Tk s'afficheraient derrière ; on retire topmost
         le temps de la question, puis on le rétablit."""
         self.attributes("-topmost", False)
@@ -634,7 +922,7 @@ class ChatPoc(tk.Tk):
                                 log(f"  Téléchargement : {min(100, tenth * 10)} %")
                                 last_tenth = tenth
             log("Installation d'Ollama (sa fenêtre peut s'afficher par-dessus, suivez sa progression)...")
-            # La fenêtre POC est topmost : elle masquerait l'installateur.
+            # La fenêtre est topmost : elle masquerait l'installateur.
             # On retire topmost le temps de l'installation, puis on le rétablit.
             self.after(0, lambda: self.attributes("-topmost", False))
             try:
@@ -665,8 +953,14 @@ class ChatPoc(tk.Tk):
         except Exception as exc:
             log(f"Installation interrompue : {exc}")
 
-    def _ask_pull_model(self):
-        model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+    def _ask_pull_model(self, model: str = None):
+        """Propose le téléchargement d'un modèle Ollama (validation explicite).
+
+        Sans argument : le modèle de chat par défaut. Avec argument : le
+        modèle concerné (ex : le modèle vision après une image).
+        """
+        if model is None:
+            model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
         if not self._ask_yesno(
             f"Télécharger maintenant le modèle {model} "
             f"({ollama_setup.model_size_hint(model)}) ?\n\n"
@@ -679,13 +973,14 @@ class ChatPoc(tk.Tk):
             )
             self._refresh_status()
             return
-        threading.Thread(target=self._pull_model_worker, daemon=True).start()
+        threading.Thread(target=self._pull_model_worker, args=(model,), daemon=True).start()
 
-    def _pull_model_worker(self):
+    def _pull_model_worker(self, model: str = None):
         def log(text):
             self.after(0, lambda t=text: self._append(t + "\n", "meta"))
 
-        model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+        if model is None:
+            model = self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
         log(f"Téléchargement du modèle {model} (peut être long)...")
         if ollama_setup.pull_model(model):
             log(f"Modèle {model} prêt ✔ Ollama est opérationnel en local.")
@@ -723,9 +1018,24 @@ class ChatPoc(tk.Tk):
         self._append(f"Clé appliquée pour cette session → backend : {self.backend}{note}\n", "meta")
 
     def on_hotkey(self):
-        text = get_selected_text() or clipboard_text()
+        _debug_trace("Ctrl+Alt+M : raccourci reçu")
+        captured = get_selected_text()
+        fallback = clipboard_text() if not captured else ""
+        _debug_trace(
+            f"Ctrl+Alt+M : sélection capturée = {len(captured)} car., "
+            f"repli presse-papiers = {len(fallback)} car."
+        )
+        text = captured or fallback
         if not text:
-            self._append("(Ctrl+Alt+M : aucune sélection détectée)\n", "meta")
+            self._append(
+                "(Ctrl+Alt+M : aucune sélection détectée. Sélectionne du TEXTE "
+                "dans une application (navigateur, Word, éditeur...), puis "
+                "Ctrl+Alt+M : l'app copie la sélection elle-même, pas besoin de "
+                "faire Ctrl+C avant. Les fichiers de l'Explorateur passent par "
+                "le clic droit, pas par le raccourci. Détails de chaque essai "
+                f"dans le log de débogage : {_debug_log_path()})\n",
+                "meta",
+            )
             return
         self.selected_text = text
         self.ctx_frame.pack(fill="x", padx=12, pady=4)
@@ -756,16 +1066,59 @@ class ChatPoc(tk.Tk):
         else:
             messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
 
+    def _attach_image(self, name: str, b64: str):
+        """Mémorise une image jointe (envoyée avec le PROCHAIN message)."""
+        self.attached_images.append({"name": name, "b64": b64})
+        self._refresh_images_label()
+        self._append(
+            f"🖼️ Image jointe : {name} — elle sera analysée en LOCAL "
+            f"avec le prochain message (jamais envoyée en ligne). "
+            "L'analyse est indépendante de l'historique de la discussion "
+            "(modèle vision très petit).\n\n",
+            "meta",
+        )
+
+    def _refresh_images_label(self):
+        count = len(self.attached_images)
+        if count:
+            self.images_label.configure(text=f"🖼️ {count} image(s) prête(s)")
+        else:
+            self.images_label.configure(text="")
+
+    def _paste_image(self):
+        """Colle l'image du presse-papiers (capture ou fichier copié)."""
+        b64, error = clipboard_image_b64()
+        if error:
+            self._append(f"\n⚠️ Image non collée : {error}\n\n", "error")
+            return
+        self._attach_image("presse-papiers", b64)
+        self.deiconify()
+        self.lift()
+        self.attributes("-topmost", True)
+        self.focus_force()
+
     def _attach_file(self):
-        """Joindre un fichier texte (txt, md, docx) au contexte de discussion."""
+        """Joindre un fichier (txt, md, pdf, docx) ou une image en contexte."""
         path = filedialog.askopenfilename(
-            title="Joindre un fichier texte",
+            title="Joindre un fichier",
             filetypes=[
-                ("Texte", "*.txt *.md *.docx *.py *.json *.csv *.log"),
+                ("Texte et pdf", "*.txt *.md *.pdf *.docx *.py *.json *.csv *.log"),
+                ("Images", "*.png *.jpg *.jpeg *.bmp *.webp *.gif *.tif *.tiff *.jfif"),
                 ("Tous les fichiers", "*.*"),
             ],
         )
         if not path:
+            return
+        if Path(path).suffix.lower() in IMAGE_SUFFIXES:
+            b64, error = read_image_b64(path)
+            if error:
+                self._append(f"\n⚠️ Fichier non lu : {error}\n\n", "error")
+                return
+            self._attach_image(Path(path).name, b64)
+            self.deiconify()
+            self.lift()
+            self.attributes("-topmost", True)
+            self.focus_force()
             return
         text, error = read_file_text(path)
         if error:
@@ -826,9 +1179,31 @@ class ChatPoc(tk.Tk):
             return
         self.entry.delete("1.0", "end")
         self._append(f"🧑 {user_text}\n\n", "user")
-        messages = build_messages(self.selected_text, self.history, user_text)
+        images = [img["b64"] for img in self.attached_images]
+        if images:
+            # Cadrage local-first : une image ne part JAMAIS en ligne.
+            # La requête est forcée sur Ollama avec le modèle vision local.
+            backend = "ollama"
+            model = poc_vision_model(self.config)
+            if self.backend != "ollama":
+                self._append(
+                    f"🖥️ Image jointe → analyse LOCALE avec {model} "
+                    "(vos images ne quittent jamais votre ordinateur).\n\n",
+                    "meta",
+                )
+            self.attached_images = []
+            self._refresh_images_label()
+        else:
+            backend = self.backend
+            model = poc_model(self.config, self.backend)
+        if images:
+            # Modèle vision minuscule (2K de contexte) : pas d'historique,
+            # consigne française explicite (retour terrain : moondream
+            # répondait en anglais).
+            messages = build_vision_messages(user_text, images)
+        else:
+            messages = build_messages(self.selected_text, self.history, user_text)
         self.history.append({"role": "user", "content": user_text})
-        model = poc_model(self.config, self.backend)
         self._append("✨ ", "assistant")
         self._append_thinking()
         started = time.time()
@@ -844,11 +1219,14 @@ class ChatPoc(tk.Tk):
         def worker():
             try:
                 reply = chat(
-                    backend=self.backend,
+                    backend=backend,
                     config=self.config,
                     model=model,
                     messages=messages,
-                    on_chunk=on_chunk,
+                    # Vision : pas de streaming. La réponse anglaise de
+                    # moondream n'est pas affichée telle quelle, elle
+                    # passe d'abord par le relais de traduction local.
+                    on_chunk=None if images else on_chunk,
                 )
             except Exception as exc:
                 # exc est supprime par Python a la fin du bloc except : le
@@ -856,15 +1234,47 @@ class ChatPoc(tk.Tk):
                 message = f"\n⚠️ Erreur : {exc}\n\n"
                 self.after(0, self._clear_thinking)
                 self.after(0, lambda: self._append(message, "error"))
-                if is_model_missing_error(message, self.backend):
+                if is_model_missing_error(message, backend):
                     # Ollama est là mais le modèle manque : proposer le
-                    # téléchargement (avec validation explicite).
-                    self.after(0, self._ask_pull_model)
+                    # téléchargement (avec validation explicite). Le modèle
+                    # concerné est celui qui vient d'échouer (chat ou vision).
+                    self.after(0, lambda: self._ask_pull_model(model))
                 return
-            self.history.append({"role": "assistant", "content": reply})
+            reply_text = reply.strip()
+            if reply_text and images:
+                # Relais de traduction local (retour terrain 30/12) :
+                # moondream répond en anglais, le petit modèle de chat
+                # local traduit. En cas d'échec de la traduction on
+                # affiche l'anglais plutôt que rien.
+                french, trad_error = translate_vision_reply(self.config, reply_text)
+                if french:
+                    reply_text = french
+                else:
+                    note = (
+                        f"(traduction locale impossible : {trad_error} ; "
+                        "réponse originale en anglais)\n"
+                    )
+                    self.after(0, lambda: self._append(note, "meta"))
+                    if is_model_missing_error(trad_error, "ollama"):
+                        trad_model = poc_model(self.config, "ollama")
+                        self.after(0, lambda: self._ask_pull_model(trad_model))
+            if reply_text:
+                self.history.append({"role": "assistant", "content": reply_text})
+                if images:
+                    # Rien n'a été streamé : afficher la traduction finale.
+                    self.after(0, self._clear_thinking)
+                    self.after(0, lambda: self._append(reply_text, "assistant"))
+            else:
+                # Réponse vide (retour terrain lot 1) : dire ce qui se passe
+                # au lieu d'un « Réponse terminée » seul, et ne pas polluer
+                # l'historique avec une réponse vide.
+                notice = empty_reply_notice(bool(images))
+                self.after(0, self._clear_thinking)
+                self.after(0, lambda: self._append(notice, "error"))
             elapsed = time.time() - started
             done = f"\n\n✅ Réponse terminée ({elapsed:.1f} s)\n\n"
-            self.after(0, lambda: self._append("\n\n", "assistant"))
+            if reply_text:
+                self.after(0, lambda: self._append("\n\n", "assistant"))
             self.after(0, lambda: self._append(done, "meta"))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -884,6 +1294,8 @@ class ChatPoc(tk.Tk):
         """Efface tout : historique, contexte, sélection et affichage."""
         self.history.clear()
         self.selected_text = ""
+        self.attached_images = []
+        self._refresh_images_label()
         self.ctx_frame.pack_forget()
         self.conversation.configure(state="normal")
         self.conversation.delete("1.0", "end")
@@ -917,7 +1329,7 @@ class ChatPoc(tk.Tk):
 def main() -> int:
     _install_error_logging()
     parser = argparse.ArgumentParser(
-        description="MistralDePoche (POC) : discute avec Mistral du texte sélectionné."
+        description="MistralDePoche : discute avec Mistral du texte sélectionné."
     )
     parser.add_argument(
         "--text", default=None,
@@ -956,12 +1368,23 @@ def main() -> int:
                 messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
         return rc
     file_text = ""
+    file_image_b64 = ""
     if args.file:
-        file_text, file_error = read_file_text(args.file)
+        if Path(args.file).suffix.lower() in IMAGE_SUFFIXES:
+            # Clic droit Explorateur sur une image : même chemin que les
+            # boutons « Joindre un fichier » et « Coller une image »
+            # (retour terrain : ce chemin refusait les images, seul le
+            # routage texte existait).
+            file_image_b64, file_error = read_image_b64(args.file)
+        else:
+            file_text, file_error = read_file_text(args.file)
         if file_error:
             print(f"Fichier non lu : {file_error}")
     if args.text is not None:
         selected = args.text
+    elif file_image_b64:
+        # Une image n'est pas du texte : pas de capture du presse-papiers.
+        selected = ""
     elif args.file and file_text:
         selected = file_text
     elif args.no_capture:
@@ -970,6 +1393,8 @@ def main() -> int:
         selected = get_selected_text() or clipboard_text()
 
     app = ChatPoc(selected_text=selected, use_hotkey=not args.no_hotkey)
+    if file_image_b64:
+        app._attach_image(Path(args.file).name, file_image_b64)
     app.mainloop()
     return 0
 

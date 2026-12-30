@@ -10,6 +10,7 @@ DEFAULT_CONFIG = {
     "mistral_base_url": "https://api.mistral.ai/v1",
     "ollama_base_url": "http://localhost:11434",
     "ollama_model_default": "gemma3:1b",
+    "ollama_vision_model_default": "moondream",
     "default_agent": "mistral_base",
 }
 

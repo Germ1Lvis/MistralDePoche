@@ -1,3 +1,4 @@
+import inspect
 import sys
 from pathlib import Path
 
@@ -111,7 +112,7 @@ def test_error_logging_installs_hooks():
 
 
 def test_error_log_path_name():
-    assert poc._error_log_path().name == "MistralDePoche-POC.error.log"
+    assert poc._error_log_path().name == "MistralDePoche.error.log"
 
 
 def test_log_exception_writes_file(tmp_path, monkeypatch):
@@ -260,12 +261,12 @@ def test_expected_menu_command_frozen():
     old_executable = poc.sys.executable
     try:
         poc.sys.frozen = True
-        poc.sys.executable = "C:/outils/MistralDePoche-POC.exe"
+        poc.sys.executable = "C:/outils/MistralDePoche.exe"
         command = poc.expected_menu_command()
     finally:
         poc.sys.frozen = old_frozen
         poc.sys.executable = old_executable
-    assert command.startswith('"C:/outils/MistralDePoche-POC.exe"')
+    assert command.startswith('"C:/outils/MistralDePoche.exe"')
     assert '"%1"' in command, "l'exe doit recevoir le fichier clique-droit via %1"
 
 
@@ -357,6 +358,14 @@ def test_new_conversation_clears_everything():
         def focus_set(self):
             self.focused = True
 
+    class FakeLabel:
+        def __init__(self):
+            self.texts = []
+
+        def configure(self, **kwargs):
+            if "text" in kwargs:
+                self.texts.append(kwargs["text"])
+
     class FakeApp:
         def __init__(self):
             self.history = [
@@ -364,9 +373,14 @@ def test_new_conversation_clears_everything():
                 {"role": "assistant", "content": "R1"},
             ]
             self.selected_text = "du texte joint"
+            self.attached_images = [{"name": "x.png", "b64": "abc"}]
             self.conversation = FakeConv()
             self.ctx_frame = FakeFrame()
             self.entry = FakeEntry()
+            self.images_label = FakeLabel()
+
+        def _refresh_images_label(self):
+            self.images_label.configure(text=f"{len(self.attached_images)} image(s)")
 
         def _append(self, text, tag=None):
             appended.append((text, tag))
@@ -375,6 +389,8 @@ def test_new_conversation_clears_everything():
     poc.ChatPoc._new_conversation(app)
     assert app.history == [], "l'historique doit etre vide"
     assert app.selected_text == "", "le contexte doit etre efface"
+    assert app.attached_images == [], "les images jointes doivent etre effacees"
+    assert app.images_label.texts[-1] == "0 image(s)", "le compteur d'images doit retomber a zero"
     assert app.ctx_frame.unpacked, "le cadre de contexte doit etre masque"
     assert ("1.0", "end") in app.conversation.deleted, "l'affichage doit etre vide"
     assert app.entry.focused, "le curseur doit revenir a la saisie"
@@ -418,3 +434,371 @@ def test_forget_last_on_empty_history():
     poc.ChatPoc._forget_last(app)
     assert app.history == []
     assert any("rien à retirer" in t for t in appended)
+
+
+def _pdf_bytes(text: str) -> bytes:
+    """Construit un pdf minimal valide (avec table xref) contenant du texte."""
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+        ),
+    ]
+    stream = b"BT /F1 12 Tf 72 720 Td (" + text.encode("utf-8") + b") Tj ET"
+    objects.append(
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream"
+    )
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += str(index).encode() + b" 0 obj\n" + body + b"\nendobj\n"
+    xref_pos = len(out)
+    out += b"xref\n0 " + str(len(objects) + 1).encode() + b"\n"
+    out += b"0000000000 65535 f \n"
+    for off in offsets:
+        out += ("%010d 00000 n \n" % off).encode()
+    out += (
+        b"trailer\n<< /Size " + str(len(objects) + 1).encode()
+        + b" /Root 1 0 R >>\nstartxref\n" + str(xref_pos).encode() + b"\n%%EOF"
+    )
+    return bytes(out)
+
+
+def test_read_file_text_pdf(tmp_path):
+    target = tmp_path / "cahier.pdf"
+    target.write_bytes(_pdf_bytes("Premier paragraphe du pdf de test"))
+    text, err = poc.read_file_text(str(target))
+    assert err == "", "le pdf doit etre lu : " + err
+    assert "Premier paragraphe du pdf de test" in text, (
+        "le texte du pdf doit etre extrait (vrai pypdf en CI, stub en local)"
+    )
+
+
+def test_read_file_text_pdf_supported_suffix():
+    text, err = poc.read_file_text("Z:/inconnu/absent.pdf")
+    assert text == ""
+    assert "introuvable" in err, "un pdf absent doit donner l'erreur introuvable, pas type non lu"
+
+
+def test_read_image_b64_png(tmp_path):
+    from PIL import Image
+
+    target = tmp_path / "rouge.png"
+    Image.new("RGB", (50, 50), (200, 30, 30)).save(target)
+    b64, err = poc.read_image_b64(str(target))
+    assert err == "" and len(b64) > 100
+    import base64
+    import io
+
+    decoded = base64.b64decode(b64)
+    assert decoded[:4] == b"\x89PNG", "le resultat doit etre un png encode en base64"
+    assert Image.open(io.BytesIO(decoded)).size == (50, 50)
+
+
+def test_read_image_b64_resized(tmp_path):
+    from PIL import Image
+
+    target = tmp_path / "grande.png"
+    Image.new("RGB", (3000, 3000), (0, 0, 200)).save(target)
+    b64, err = poc.read_image_b64(str(target), max_side=1024)
+    assert err == ""
+    import base64
+    import io
+
+    decoded = base64.b64decode(b64)
+    width, height = Image.open(io.BytesIO(decoded)).size
+    assert width <= 1024 and height <= 1024, (
+        "une image trop grande doit etre reduite avant l'envoi (RAM locale)"
+    )
+
+
+def test_read_image_b64_rejects_text(tmp_path):
+    target = tmp_path / "notes.txt"
+    target.write_text("Bonjour", encoding="utf-8")
+    b64, err = poc.read_image_b64(str(target))
+    assert b64 == "" and "type d'image" in err
+
+
+def test_clipboard_image_off_windows():
+    if poc.IS_WINDOWS:
+        return
+    b64, err = poc.clipboard_image_b64()
+    assert b64 == ""
+    assert "Windows" in err, "hors Windows le presse-papiers image doit refuser proprement"
+
+
+def test_build_messages_with_images():
+    messages = poc.build_messages("", [], "Que vois-tu ?", images=["abc123"])
+    assert messages[-1]["images"] == ["abc123"], (
+        "les images doivent etre attachees au dernier message user"
+    )
+    messages = poc.build_messages("", [], "Que vois-tu ?")
+    assert "images" not in messages[-1], "sans image jointe, pas de champ images"
+
+
+def test_poc_vision_model_default():
+    assert poc.poc_vision_model({}) == "moondream"
+    config = {"ollama_vision_model_default": "llava:7b"}
+    assert poc.poc_vision_model(config) == "llava:7b"
+
+
+def test_system_prompt_translation_rule():
+    """Retour terrain : les demandes de traduction fr-en et en-fr doivent
+    pouvoir repondre dans la langue cible, pas forcement en francais."""
+    assert "traduction" in poc.SYSTEM_PROMPT, (
+        "le prompt system doit exempter les traductions de la regle francais"
+    )
+
+
+def test_build_vision_messages_compact_no_history():
+    """Une demande vision n'envoie PAS d'historique (contexte 2K de
+    moondream) ; sans image jointe, pas de champ images."""
+    messages = poc.build_vision_messages("Que vois-tu ?", ["abc123"])
+    assert [m["role"] for m in messages] == ["system", "user"]
+    assert messages[-1]["images"] == ["abc123"]
+    assert "Que vois-tu ?" in messages[-1]["content"]
+    messages = poc.build_vision_messages("Describe this image")
+    assert "images" not in messages[-1]
+
+
+def test_hotkey_hook_accepts_syskeydown():
+    """Regression (retour terrain lot 1) : avec Alt maintenu, Windows livre
+    WM_SYSKEYDOWN au hook bas niveau, pas WM_KEYDOWN. Ctrl+Alt+M n'etait
+    donc jamais detecte. Le callback doit accepter les deux."""
+    assert poc.WM_SYSKEYDOWN == 0x0104, "WM_SYSKEYDOWN vaut 0x0104"
+    source = inspect.getsource(poc.start_global_hotkey)
+    assert "wParam in (WM_KEYDOWN, WM_SYSKEYDOWN)" in source, (
+        "Alt modifie le message en WM_SYSKEYDOWN : le hook doit tester les deux"
+    )
+    assert "ctypes.c_ssize_t" in source, (
+        "LRESULT fait 64 bits : c_long tronquerait le retour du callback"
+    )
+
+
+def test_empty_reply_notice_variants():
+    """Retour terrain lot 1 : quand le modele repond vide, l'interface doit
+    le dire au lieu d'afficher seulement « Reponse terminee »."""
+    notice_image = poc.empty_reply_notice(True)
+    notice_text = poc.empty_reply_notice(False)
+    assert "Réponse vide" in notice_image and "Réponse vide" in notice_text
+    assert "image" in notice_image
+    assert "image" not in notice_text or "n'a rien dit" in notice_text
+    assert notice_image.startswith("⚠️")
+
+
+def test_send_handles_empty_reply():
+    """Source-scan : le worker de _send doit brancher empty_reply_notice
+    quand la reponse est vide (comportement GUI non testable hors Windows)."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert "empty_reply_notice" in source, (
+        "une reponse vide doit declencher un message visible a l'utilisateur"
+    )
+    assert "reply.strip()" in source, (
+        "la detection de reponse vide doit ignorer les blancs"
+    )
+
+
+def test_app_name_and_version():
+    """Retour terrain : l'app ne s'appelle plus MistralDePoche-POC.
+    Le titre de la fenetre doit porter le nom et la version."""
+    assert poc.APP_VERSION == "1.1"
+    source = inspect.getsource(poc.ChatPoc._build_ui)
+    assert 'f"MistralDePoche V{APP_VERSION}"' in source, (
+        "le titre doit afficher MistralDePoche et sa version, sans suffixe POC"
+    )
+    main_source = inspect.getsource(poc)
+    assert "MistralDePoche-POC" not in main_source, (
+        "le nom d'epoque POC ne doit plus apparaitre dans poc.py"
+    )
+
+
+def test_hotkey_prefers_registerhotkey_with_fallback():
+    """Retour terrain lot 1 : SetWindowsHookExW refuse par Windows
+    (antivirus, exe non signe). RegisterHotKey, l'API officielle des
+    raccourcis globaux, doit etre tentee en PREMIER ; le hook clavier
+    reste en repli ; l'erreur finale doit contenir les deux codes."""
+    source = inspect.getsource(poc.start_global_hotkey)
+    assert "RegisterHotKey" in source, (
+        "RegisterHotKey doit etre la methode principale du raccourci global"
+    )
+    assert "WM_HOTKEY" in source, (
+        "WM_HOTKEY doit etre traite dans la boucle de messages du thread"
+    )
+    assert "SetWindowsHookExW" in source, (
+        "le hook clavier bas niveau reste en repli si RegisterHotKey echoue"
+    )
+    assert "get_last_error" in source, (
+        "les codes d'erreur Windows exacts doivent etre remontes"
+    )
+
+
+def test_hotkey_constants_windows():
+    """Verrouille les constantes du raccourci (WM_HOTKEY, modifieurs)."""
+    assert poc.WM_HOTKEY == 0x0312
+    assert poc.MOD_ALT == 0x0001
+    assert poc.MOD_CONTROL == 0x0002
+
+
+def test_main_routes_image_files_to_read_image_b64():
+    """Retour terrain 29/12 : clic droit Explorateur sur une image ->
+    « type non lu ». Le chemin fichier (menu contextuel, ligne de
+    commande) doit router les images vers read_image_b64 et les
+    attacher, pas vers read_file_text."""
+    source = inspect.getsource(poc.main)
+    assert "IMAGE_SUFFIXES" in source and "read_image_b64" in source, (
+        "main() doit router les fichiers image vers read_image_b64"
+    )
+    assert "_attach_image" in source, (
+        "une image passee en argument doit etre attachee a la conversation"
+    )
+
+
+def test_image_suffixes_cover_common_formats():
+    """.jfif/.gif/.tiff sont lus par Pillow : le refuser etait un faux
+    negatif (retour terrain : « il ne reconnaît plus les formats »)."""
+    for suffix in [".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif", ".tif", ".tiff", ".jfif"]:
+        assert suffix in poc.IMAGE_SUFFIXES
+    assert ".heic" not in poc.IMAGE_SUFFIXES, (
+        "HEIC n'est pas lisible par Pillow sans plugin : garder le refus clair"
+    )
+
+
+def test_on_hotkey_empty_message_is_actionnable():
+    """« Aucune selection detectee » seul ne dit pas quoi faire : le
+    message doit expliquer le geste attendu (retour terrain 29/12)."""
+    source = inspect.getsource(poc.ChatPoc.on_hotkey)
+    assert "Sélectionne du TEXTE" in source or "pas besoin" in source, (
+        "le message doit expliquer : selectionner du texte, l'app copie seule"
+    )
+
+
+def test_build_vision_messages_english_native():
+    """Retour terrain 30/12 : moondream force en francais repondait vide
+    ou « !!! ». L'anglais est sa langue naturelle : le prompt vision doit
+    etre en anglais, la traduction se fait ensuite par le relais local."""
+    messages = poc.build_vision_messages("Que vois-tu ?", ["abc123"])
+    system = messages[0]["content"]
+    assert "English" in system, "le system prompt vision doit exiger l'anglais"
+    content = messages[-1]["content"]
+    assert "français" not in content, (
+        "plus de consigne francaise : elle poussait moondream au vide"
+    )
+    assert "Que vois-tu ?" in content, "la question utilisateur est conservee"
+    assert messages[-1]["images"] == ["abc123"]
+
+
+def test_build_vision_messages_default_question():
+    """Sans question, une consigne anglaise par defaut doit etre posee."""
+    messages = poc.build_vision_messages("", ["img"])
+    assert messages[-1]["content"] == "Describe this image in detail."
+
+
+def test_translate_vision_reply_uses_local_backend(monkeypatch):
+    """Le relais de traduction doit passer par Ollama (jamais le cloud :
+    une description d'image est une donnee locale) et retourner la
+    traduction."""
+    captured = {}
+
+    def fake_chat_ollama(config=None, model=None, messages=None, **kwargs):
+        captured["model"] = model
+        captured["messages"] = messages
+        return "Un chat noir dort sur un canape."
+
+    monkeypatch.setattr(poc, "chat_ollama", fake_chat_ollama)
+    config = {"ollama_model_default": "gemma3:1b"}
+    french, error = poc.translate_vision_reply(config, "A black cat sleeps on a couch.")
+    assert error == ""
+    assert french == "Un chat noir dort sur un canape."
+    assert captured["model"] == "gemma3:1b", "traduction par le modele de chat local"
+    asked = captured["messages"][-1]["content"]
+    assert "A black cat sleeps on a couch." in asked, "le texte a traduire est envoye"
+    source = inspect.getsource(poc.translate_vision_reply)
+    assert "chat_ollama" in source, "le relais doit appeler le backend local directement"
+
+
+def test_translate_vision_reply_reports_errors(monkeypatch):
+    """Traduction en echec : erreur explicite, jamais de silence."""
+
+    def fake_chat_ollama(**kwargs):
+        raise RuntimeError("modele introuvable")
+
+    monkeypatch.setattr(poc, "chat_ollama", fake_chat_ollama)
+    french, error = poc.translate_vision_reply({}, "text")
+    assert french == ""
+    assert "traduction impossible" in error
+
+
+def test_send_vision_relay_and_no_streaming():
+    """Source-scan : la vision ne streame pas (la reponse anglaise n'est
+    pas affichee telle quelle) et passe par le relais de traduction."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert "translate_vision_reply" in source, (
+        "la reponse vision doit etre traduite par le relais local"
+    )
+    assert "on_chunk=None if images else on_chunk" in source, (
+        "pas de streaming pour la vision : la traduction finale est affichee"
+    )
+
+
+def test_debug_trace_writes_log(tmp_path, monkeypatch):
+    """Retour terrain 29/12 : le log de debogage doit ecrire chaque
+    action de capture, pour diagnostiquer avec Germain."""
+    log = tmp_path / "MistralDePoche.debug.log"
+    monkeypatch.setattr(poc, "_debug_log_path", lambda: log)
+    poc._debug_trace("essai de trace")
+    content = log.read_text(encoding="utf-8")
+    assert "essai de trace" in content
+    assert poc.capture_mod.TRACE is poc._debug_trace, (
+        "la trace de capture doit etre branchee sur le log de l'app"
+    )
+
+
+def test_on_hotkey_traces_attempts():
+    """Chaque Ctrl+Alt+M doit etre logge (reussite comme echec), et
+    l'echec doit indiquer le chemin du log."""
+    source = inspect.getsource(poc.ChatPoc.on_hotkey)
+    assert "_debug_trace" in source, "chaque tentative doit etre tracee"
+    assert "_debug_log_path()" in source, (
+        "le message d'echec doit pointer vers le log de debogage"
+    )
+
+
+def test_hotkey_hook_prototypes_64bit_safe():
+    """Revue QA lot 1 : GetModuleHandleW renvoie un HMODULE, vraie
+    adresse 64 bits. Sans restype explicite, ctypes le tronque sur 32
+    bits (meme classe de bug que le presse-papiers, retour terrain
+    29/12). Le repli hook LL doit poser ses prototypes."""
+    source = inspect.getsource(poc)
+    assert "GetModuleHandleW.restype" in source, (
+        "GetModuleHandleW doit declarer restype c_void_p (HMODULE 64 bits)"
+    )
+    assert "GetModuleHandleW.argtypes" in source
+    assert "SetWindowsHookExW.restype" in source, (
+        "SetWindowsHookExW doit declarer restype c_void_p (HHOOK)"
+    )
+
+
+def test_log_exception_ignores_keyboard_interrupt(tmp_path, monkeypatch):
+    """Retour terrain 30/12 : le build console ecrivait une traceback
+    error.log pour un simple Ctrl+C (arret demande par l'utilisateur).
+    KeyboardInterrupt = sortie propre, PAS un crash a journaliser."""
+    log = tmp_path / "MistralDePoche.error.log"
+    monkeypatch.setattr(poc, "_error_log_path", lambda: log)
+    poc.log_exception(KeyboardInterrupt, KeyboardInterrupt(), None)
+    assert not log.exists(), "un Ctrl+C ne doit pas ecrire d'error.log"
+
+
+def test_log_exception_writes_real_errors(tmp_path, monkeypatch):
+    """Une vraie exception doit toujours finir dans error.log."""
+    log = tmp_path / "MistralDePoche.error.log"
+    monkeypatch.setattr(poc, "_error_log_path", lambda: log)
+    try:
+        raise ValueError("boom")
+    except ValueError as exc:
+        import sys as _sys
+        poc.log_exception(type(exc), exc, exc.__traceback__)
+    assert log.exists() and "boom" in log.read_text(encoding="utf-8")

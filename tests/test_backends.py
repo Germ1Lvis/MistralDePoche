@@ -98,3 +98,19 @@ def test_connection_error_raises_backend_error(monkeypatch):
     with pytest.raises(backends.BackendError) as excinfo:
         backends.chat_ollama(config.DEFAULT_CONFIG, "m", [], timeout=1)
     assert "Connexion impossible" in str(excinfo.value)
+
+
+def test_strip_images_removes_images_field():
+    """Garde-fou cadrage local-first : les images ne partent jamais en cloud."""
+    from mistraldepoche.backends import strip_images
+
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "Q", "images": ["abc123"]},
+    ]
+    stripped = strip_images(messages)
+    assert stripped[1] == {"role": "user", "content": "Q"}, (
+        "le champ images doit etre retire avant tout envoi cloud"
+    )
+    assert "images" not in stripped[0]
+    assert messages[1]["images"] == ["abc123"], "la liste d'origine n'est pas modifiee"

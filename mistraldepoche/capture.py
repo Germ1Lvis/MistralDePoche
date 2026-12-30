@@ -15,6 +15,47 @@ if IS_WINDOWS:
     CF_UNICODETEXT = 13
     GMEM_MOVEABLE = 0x0002
 
+    def _setup_prototypes() -> None:
+        """Prototypes 64 bits corrects pour le presse-papiers.
+
+        Sans eux, ctypes tronque les handles et pointeurs (HGLOBAL,
+        GlobalLock) sur 32 bits : sur un process 64 bits la lecture du
+        presse-papiers renvoie n'importe quoi ou rien (retour terrain
+        29/12 : « aucune sélection détectée » même après un Ctrl+C
+        manuel, dans toutes les applications).
+        """
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        user32.OpenClipboard.restype = ctypes.c_int
+        user32.GetClipboardData.argtypes = [ctypes.c_uint]
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        user32.CloseClipboard.restype = ctypes.c_int
+        user32.EmptyClipboard.restype = ctypes.c_int
+        user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        user32.SetClipboardData.restype = ctypes.c_void_p
+        kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+
+    _setup_prototypes()
+
+
+# Trace de débogage (retour terrain 29/12) : poc.py installe ici un
+# callable qui écrit chaque étape de la capture dans un log temporaire.
+TRACE = None
+
+
+def _trace(message: str) -> None:
+    if TRACE:
+        try:
+            TRACE(message)
+        except Exception:
+            pass
+
 
 def _copy_shortcut() -> str:
     return "{ctrl}c"
@@ -23,14 +64,17 @@ def _copy_shortcut() -> str:
 def _windows_get_clipboard() -> str:
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
-    if not user32.OpenClipboard(0):
+    if not user32.OpenClipboard(None):
+        _trace("presse-papiers : OpenClipboard refusé (occupé par une autre fenêtre)")
         return ""
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
         if not handle:
+            _trace("presse-papiers : aucun texte (CF_UNICODETEXT absent : fichiers, image... ?)")
             return ""
         locked = kernel32.GlobalLock(handle)
         if not locked:
+            _trace("presse-papiers : GlobalLock refusé")
             return ""
         try:
             return ctypes.c_wchar_p(locked).value or ""
@@ -64,6 +108,28 @@ def _windows_set_clipboard(text: str) -> None:
         user32.CloseClipboard()
 
 
+def _windows_wait_modifiers_released(timeout: float = 2.0) -> None:
+    """Attend la relâche physique de Ctrl et Alt.
+
+    Indispensable après un raccourci global (Ctrl+Alt+M) : au déclenchement
+    l'utilisateur tient encore Ctrl et Alt, et le Ctrl+C simulé partirait
+    comme Ctrl+Alt+C, qui ne copie rien dans la plupart des applications
+    (retour terrain : « aucune sélection détectée » systématique).
+    """
+    if not IS_WINDOWS:
+        return
+    import time
+
+    user32 = ctypes.windll.user32
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        ctrl = user32.GetAsyncKeyState(0x11) & 0x8000
+        alt = user32.GetAsyncKeyState(0x12) & 0x8000
+        if not ctrl and not alt:
+            break
+        time.sleep(0.02)
+
+
 def _windows_send_ctrl_c() -> None:
     import time
 
@@ -85,6 +151,22 @@ def _pyperclip_paste() -> str:
         return ""
 
 
+def _windows_foreground_is_own_console() -> bool:
+    """Vrai si la fenêtre au premier plan est la console de ce process.
+
+    Retour terrain 30/12 : dans le build console (MistralDePoche-console.exe),
+    simuler Ctrl+C pendant que NOTRE console a le focus envoie le signal à
+    nous-mêmes : Windows traduit Ctrl+C en interruption, Python lève
+    KeyboardInterrupt en pleine capture et l'app plante au démarrage
+    (MistralDePoche.error.log). Rien d'utile ne peut être sélectionné
+    dans notre propre console : on ne simule rien.
+    """
+    console = ctypes.windll.kernel32.GetConsoleWindow()
+    if not console:
+        return False
+    return console == ctypes.windll.user32.GetForegroundWindow()
+
+
 def get_selected_text() -> str:
     """Récupère le texte actuellement sélectionné dans l'application active.
 
@@ -93,10 +175,27 @@ def get_selected_text() -> str:
     """
     if not IS_WINDOWS:
         return _pyperclip_paste()
-    before = _windows_get_clipboard()
-    _windows_send_ctrl_c()
-    selected = _windows_get_clipboard()
+    if _windows_foreground_is_own_console():
+        # Notre propre console a le focus (build console) : simuler Ctrl+C
+        # nous enverrait le signal d'interruption à nous-mêmes (retour
+        # terrain 30/12). Rien à sélectionner ici : repli presse-papiers.
+        _trace("capture : fenêtre active = notre console, pas de Ctrl+C simulé")
+        return ""
+    _trace("capture : attente relâche Ctrl/Alt")
+    try:
+        _windows_wait_modifiers_released()
+        before = _windows_get_clipboard()
+        _trace(f"capture : presse-papiers avant = {len(before)} car.")
+        _windows_send_ctrl_c()
+        selected = _windows_get_clipboard()
+        _trace(f"capture : presse-papiers après Ctrl+C simulé = {len(selected)} car.")
+    except KeyboardInterrupt:
+        # Un Ctrl+C (console) pendant la capture n'est pas un crash :
+        # repli presse-papiers, l'app continue.
+        _trace("capture : interrompue par un Ctrl+C, repli presse-papiers")
+        return ""
     if before and selected == before:
+        _trace("capture : presse-papiers inchangé (rien de nouveau copié)")
         return ""
     if before:
         _windows_set_clipboard(before)

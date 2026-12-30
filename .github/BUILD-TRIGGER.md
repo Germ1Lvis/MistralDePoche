@@ -1,4 +1,4 @@
-# Declenchement manuel du build POC
+# Declenchement manuel du build de l exe
 
 Le bouton « Run workflow » de l'onglet Actions n'apparait pas : GitHub ne lit les workflows workflow_dispatch que depuis la branche par defaut (main), ou build-poc.yml n'existe pas.
 

@@ -6,7 +6,8 @@ Client Mistral portable en Python pour Windows : discute avec Mistral (ou tes ag
 
 - **Raccourci global Ctrl+Alt+M** : sélectionne du texte (navigateur, Word, PowerPoint, CATIA, n'importe quoi) → Ctrl+Alt+M → la fenêtre s'ouvre avec le texte en contexte. C'est **le** mécanisme pour le texte sélectionné ; son état (actif ou erreur) est affiché au démarrage.
 - **Menu contextuel de l'Explorateur** : clic droit sur un **fichier** (.txt, .md, .docx...) → « Discuter avec Mistral » → le contenu du fichier est chargé en contexte. Limite Windows : cette entrée n'apparaît que sur les fichiers de l'Explorateur, jamais sur du texte sélectionné dans une application.
-- **Bouton « 📂 Joindre un fichier »** : txt, md, docx (pdf à venir), texte injecté dans la discussion.
+- **Bouton « 📂 Joindre un fichier »** : txt, md, pdf, docx, texte injecté dans la discussion ; images (png, jpg...) jointes à la question.
+- **Bouton « 📷 Coller une image »** : image du presse-papiers (capture d'écran, image copiée, fichier copié dans l'Explorateur), analysée en LOCAL par le modèle vision moondream (~1,7 Go). Les images ne partent jamais en ligne.
 - **Gestion de la conversation** : « 🧹 Nouvelle conversation » efface tout (historique, contexte, affichage) ; « ↩️ Retirer le dernier échange » fait oublier au modèle la dernière question et sa réponse.
 - **Fenêtre de chat flottante** : une petite fenêtre toujours au-dessus qui s'ouvre avec le texte sélectionné en contexte
 - **Choix de l'agent** : menu déroulant pour choisir entre Mistral base ou tes agents personnalisés (prompts système définis dans `agents/`)
@@ -31,11 +32,11 @@ pip install -r requirements.txt
 set MISTRAL_API_KEY=...    (Windows CMD)
 $env:MISTRAL_API_KEY="..."  (PowerShell)
 
-# 4. Ajouter l'entrée au menu contextuel (à faire une seule fois, en administrateur)
-python context_menu.py install
+# 4. Ajouter l'entrée au menu contextuel (à faire une seule fois)
+MistralDePoche.exe --install-menu
 ```
 
-> ⚠️ Le script `context_menu.py install` modifie le registre Windows (`HKCU\Software\Classes\*\shell\...`, sans droits admin nécessaires pour HKCU). Pour retirer l'entrée : `python context_menu.py uninstall`.
+> ⚠️ `--install-menu` modifie le registre Windows (`HKCU\Software\Classes\*\shell\...`, sans droits admin nécessaires pour HKCU). Pour retirer l'entrée : `reg delete HKCU\Software\Classes\*\shell\MistralDePoche /f`.
 
 ## 🖱️ Utilisation
 
@@ -104,17 +105,17 @@ MistralDePoche/
 │   ├── agents.py        # Chargement des agents depuis agents/*.json
 │   ├── backends.py      # Backends Mistral API + Ollama (streaming, thread-safe)
 │   ├── ollama_setup.py  # Installation assistée d'Ollama (validation explicite)
-│   ├── capture.py       # Capture du texte sélectionné (Windows) + détection app active
-│   └── app.py           # Fenêtre de chat Tkinter
+│   └── capture.py       # Capture du texte sélectionné (Windows) + détection app active
 ├── agents/              # Définitions d'agents (JSON)
 ├── tests/
 │   ├── test_config.py
 │   ├── test_agents.py
 │   ├── test_backends.py
 │   ├── test_poc.py
+│   ├── test_capture.py
 │   └── test_ollama_setup.py
-├── context_menu.py      # Installation/retrait du menu contextuel Windows
-├── main.py              # Point d'entrée
+├── context_menu.py      # Constantes du menu contextuel Windows (clés registre)
+├── poc.py               # Application complète (fenêtre, backends, vision, raccourci)
 ├── requirements.txt
 └── README.md
 ```
@@ -128,26 +129,26 @@ pytest
 
 > Les tests se lancent aussi sous Linux (les parties Windows sont skippées/mockées).
 
-## 📦 POC exécutable (exe Windows)
+## 📦 Application exécutable (exe Windows)
 
-Un POC autonome avec uniquement les micro-fonctions de base — capture de la sélection, fenêtre de chat toujours au-dessus, streaming API Mistral / Ollama local, bouton « Copier la réponse » — est buildable en un seul `.exe` (`poc.py` + `poc.spec`) :
+L'application autonome — capture de la sélection, fenêtre de chat toujours au-dessus, streaming API Mistral / Ollama local, fichiers joints (txt, md, pdf, docx...), images analysées en local, bouton « Copier la réponse » — est buildable en un seul `.exe` (`poc.py` + `poc.spec`) :
 
-- **Via GitHub Actions** : onglet *Actions* → workflow **Build POC exe** → *Run workflow* (branche de ton choix), puis télécharger l'artefact `MistralDePoche-POC` qui contient `MistralDePoche-POC.exe`.
+- **Via GitHub Actions** : onglet *Actions* → workflow **Build MistralDePoche exe** → *Run workflow* (branche de ton choix), puis télécharger l'artefact `MistralDePoche` qui contient `MistralDePoche.exe`.
 - **En local sur Windows** :
 
 ```bash
 pip install -r requirements.txt -r requirements-dev.txt
 pyinstaller poc.spec --distpath dist --workpath build --clean
-# -> dist\MistralDePoche-POC.exe
+# -> dist\MistralDePoche.exe
 ```
 
-Lancement : `MistralDePoche-POC.exe` (capture la sélection courante, ou à défaut le contenu actuel du presse-papier), `MistralDePoche-POC.exe --text "..."` / `--no-capture`, ou `MistralDePoche-POC.exe chemin/vers/fichier.txt` (charge le texte du fichier en contexte).
+Lancement : `MistralDePoche.exe` (capture la sélection courante, ou à défaut le contenu actuel du presse-papier), `MistralDePoche.exe --text "..."` / `--no-capture`, ou `MistralDePoche.exe chemin/vers/fichier.txt` (charge le texte du fichier en contexte).
 
-Au démarrage, une ligne d'état indique le backend effectif (API Mistral avec/sans clé, ou Ollama local détecté/indisponible), si l'entrée de menu contextuel est installée, et si le raccourci global **Ctrl+Alt+M** est actif (sinon l'erreur est affichée) ; si aucune source n'est utilisable, une ligne d'aide indique quoi faire (définir MISTRAL_API_KEY ou installer Ollama), et les erreurs réseau sont affichées dans la discussion. Pour installer l'entrée « Discuter avec Mistral » du clic droit pointant vers l'exe : bouton **« Installer dans le menu contextuel »** dans la fenêtre du POC, ou `MistralDePoche-POC.exe --install-menu` (HKCU, sans droits admin ; boîte de confirmation affichée). L'exe reçoit le fichier cliqué-droit via `%1` : le contenu du fichier (.txt, .md, .docx) est lu et chargé en contexte. Attention : une entrée `HKCU\...\*\shell` n'apparaît que sur les **fichiers** dans l'Explorateur (redémarrer l'Explorateur après l'installation), pas sur les sélections de texte à l'intérieur des applications — pour le texte sélectionné, c'est **Ctrl+Alt+M**.
+Au démarrage, une ligne d'état indique le backend effectif (API Mistral avec/sans clé, ou Ollama local détecté/indisponible), si l'entrée de menu contextuel est installée, et si le raccourci global **Ctrl+Alt+M** est actif (sinon l'erreur est affichée) ; si aucune source n'est utilisable, une ligne d'aide indique quoi faire (définir MISTRAL_API_KEY ou installer Ollama), et les erreurs réseau sont affichées dans la discussion. Pour installer l'entrée « Discuter avec Mistral » du clic droit pointant vers l'exe : bouton **« Installer dans le menu contextuel »** dans la fenêtre, ou `MistralDePoche.exe --install-menu` (HKCU, sans droits admin ; boîte de confirmation affichée). L'exe reçoit le fichier cliqué-droit via `%1` : le contenu du fichier (.txt, .md, .docx) est lu et chargé en contexte. Attention : une entrée `HKCU\...\*\shell` n'apparaît que sur les **fichiers** dans l'Explorateur (redémarrer l'Explorateur après l'installation), pas sur les sélections de texte à l'intérieur des applications — pour le texte sélectionné, c'est **Ctrl+Alt+M**.
 
-Si Ollama n'est ni détecté ni installé, un bouton **« Installer Ollama... »** apparaît dans la fenêtre : l'installation assistée télécharge l'installateur officiel (ollama.com), l'installe silencieusement, démarre le serveur si besoin, puis propose le téléchargement du modèle ( défaut gemma3:1b, environ 0,8 Go ). Chaque étape demande une **validation explicite** : rien ne se télécharge ni ne s'installe sans clic. Pendant l'installation, la fenêtre de l'installateur s'affiche par-dessus (la fenêtre du POC cède temporairement son premier plan). Si Ollama est détecté mais que le modèle n'est pas encore téléchargé, un bouton **« Télécharger le modèle... »** apparaît, et le premier envoi échoué (modèle introuvable) propose aussi le téléchargement.
+Si Ollama n'est ni détecté ni installé, un bouton **« Installer Ollama... »** apparaît dans la fenêtre : l'installation assistée télécharge l'installateur officiel (ollama.com), l'installe silencieusement, démarre le serveur si besoin, puis propose le téléchargement du modèle ( défaut gemma3:1b, environ 0,8 Go ). Chaque étape demande une **validation explicite** : rien ne se télécharge ni ne s'installe sans clic. Pendant l'installation, la fenêtre de l'installateur s'affiche par-dessus (la fenêtre cède temporairement son premier plan). Si Ollama est détecté mais que le modèle n'est pas encore téléchargé, un bouton **« Télécharger le modèle... »** apparaît, et le premier envoi échoué (modèle introuvable) propose aussi le téléchargement.
 
-Depuis n'importe quelle application, le raccourci global **Ctrl+Alt+M** capture la sélection courante et met la fenêtre au premier plan avec le texte en contexte (`--no-hotkey` pour le désactiver). Le bouton **« 📂 Joindre un fichier »** charge le texte d'un fichier (txt, md, py, json, csv, log, docx ; pdf à venir ; les fichiers plus longs que 60 000 caractères sont tronqués) ; le contenu joint est fusionné dans le message système de la requête (l'API Mistral ne tient pas compte d'un second message système séparé). Les boutons **« 🧹 Nouvelle conversation »** (efface historique, contexte et affichage) et **« ↩️ Retirer le dernier échange »** (le modèle oublie la dernière question et sa réponse, le texte reste à l'écran) gèrent le contexte de discussion. On peut aussi lancer `MistralDePoche-POC.exe chemin/vers/fichier.txt` directement. Si aucune clé API n'est définie, un champ permet de la saisir pour la session uniquement (jamais enregistrée dans un fichier) ; cocher **« Enregistrer pour les prochains lancements »** l'écrit via `setx` dans l'environnement utilisateur Windows (registre HKCU) pour la retrouver aux lancements suivants. La fenêtre est dimensionnée à son contenu requis : les boutons Envoyer, Copier la réponse et Appliquer restent visibles à la taille de base, quel que soit le DPI de Windows. En cas de crash de l'exe fenêtré, la traceback est écrite dans `MistralDePoche-POC.error.log` (à côté de l'exe, repli `%TEMP%`) et affichée dans une boîte de dialogue — y compris pour les exceptions des callbacks Tk. L'artefact contient aussi `MistralDePoche-POC-console.exe` (build console) : lancé depuis un terminal (`cmd`), il affiche la traceback directement.
+Depuis n'importe quelle application, le raccourci global **Ctrl+Alt+M** capture la sélection courante et met la fenêtre au premier plan avec le texte en contexte (`--no-hotkey` pour le désactiver). Le bouton **« 📂 Joindre un fichier »** charge le texte d'un fichier (txt, md, pdf via pypdf, py, json, csv, log, docx ; les fichiers plus longs que 60 000 caractères sont tronqués) ; le contenu joint est fusionné dans le message système de la requête (l'API Mistral ne tient pas compte d'un second message système séparé). Une image jointe (bouton 📂 ou **« 📷 Coller une image »**) est réduite à 1024 pixels puis envoyée en base64 au modèle vision local **moondream** via Ollama : conformément au cadrage local-first, les images sont analysées en LOCAL et ne quittent jamais l'ordinateur (garde-fou dans le code : le champ images est retiré de toute requête cloud). L'analyse d'image est une requête indépendante de l'historique (modèle très petit). moondream répond en anglais (sa langue naturelle : le forcer en français donnait des réponses vides), puis un **relais de traduction local** fait traduire la réponse par le petit modèle de chat local (gemma3:1b) : tout se passe sur la machine, la description ne part jamais en ligne. Si la traduction échoue, la réponse anglaise est affichée avec une note explicative. Si moondream n'est pas encore téléchargé, l'appli propose de le télécharger (environ 1,7 Go disque, environ 2,5 Go en RAM ; fermez Chrome si la RAM est juste). Un pdf scanné (sans texte) est refusé avec un message explicite (l'OCR n'est pas pris en charge). Les boutons **« 🧹 Nouvelle conversation »** (efface historique, contexte et affichage) et **« ↩️ Retirer le dernier échange »** (le modèle oublie la dernière question et sa réponse, le texte reste à l'écran) gèrent le contexte de discussion. On peut aussi lancer `MistralDePoche.exe chemin/vers/fichier.txt` directement. Si aucune clé API n'est définie, un champ permet de la saisir pour la session uniquement (jamais enregistrée dans un fichier) ; cocher **« Enregistrer pour les prochains lancements »** l'écrit via `setx` dans l'environnement utilisateur Windows (registre HKCU) pour la retrouver aux lancements suivants. La fenêtre est dimensionnée à son contenu requis : les boutons Envoyer, Copier la réponse et Appliquer restent visibles à la taille de base, quel que soit le DPI de Windows. En cas de crash de l'exe fenêtré, la traceback est écrite dans `MistralDePoche.error.log` (à côté de l'exe, repli `%TEMP%`) et affichée dans une boîte de dialogue — y compris pour les exceptions des callbacks Tk. L'artefact contient aussi `MistralDePoche-console.exe` (build console) : lancé depuis un terminal (`cmd`), il affiche la traceback directement. Enfin, chaque étape de la capture de sélection (raccourci Ctrl+Alt+M, état du presse-papiers, Ctrl+C simulé) est écrite dans `MistralDePoche.debug.log` (à côté de l'exe, repli `%TEMP%`) : ce log de débogage est un fichier texte pur, supprimable à tout moment, et le message « aucune sélection détectée » en indique le chemin ; il sert à diagnostiquer les pannes de capture en conditions réelles.
 
 ## ⚠️ Sécurité
 

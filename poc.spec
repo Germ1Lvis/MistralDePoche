@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
-# Build du POC en exe autonome (onefile, sans console) :
+# Build de l'application en exe autonome (onefile, sans console) :
 #   pyinstaller poc.spec --distpath dist --workpath build --clean
-# Produit : dist/MistralDePoche-POC.exe (Windows)
+# Produit : dist/MistralDePoche.exe (Windows)
 
 a = Analysis(
     ["poc.py"],
@@ -24,7 +24,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="MistralDePoche-POC",
+    name="MistralDePoche",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

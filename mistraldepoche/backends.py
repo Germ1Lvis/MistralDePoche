@@ -19,6 +19,20 @@ class BackendError(RuntimeError):
     pass
 
 
+def strip_images(messages: list) -> list:
+    """Retire le champ 'images' de chaque message (garde-fou cloud).
+
+    Les images ne partent JAMAIS vers l'API Mistral : le cadrage local-first
+    impose qu'aucune donnée locale ne quitte le poste sans validation. La
+    defense en profondeur : même si un appel mal branché envoyait des images,
+    elles sont retirées avant l'envoi.
+    """
+    return [
+        {key: value for key, value in message.items() if key != "images"}
+        for message in messages
+    ]
+
+
 def _post_stream(url: str, headers: dict, payload: dict, timeout: Timeout = None):
     try:
         response = requests.post(url, headers=headers, json=payload, stream=True, timeout=timeout)
@@ -47,7 +61,7 @@ def chat_mistral(
             f"{config.get('mistral_api_key_env', 'MISTRAL_API_KEY')}"
         )
     base_url = config.get("mistral_base_url", "https://api.mistral.ai/v1").rstrip("/")
-    payload = {"model": model, "messages": messages, "stream": True}
+    payload = {"model": model, "messages": strip_images(messages), "stream": True}
     if temperature is not None:
         payload["temperature"] = temperature
 

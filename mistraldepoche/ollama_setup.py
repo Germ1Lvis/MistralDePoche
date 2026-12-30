@@ -22,6 +22,7 @@ MODEL_SIZE_HINTS = {
     "llama3.2:3b": "environ 2 Go",
     "qwen2.5:1.5b": "environ 1 Go",
     "mistral:7b": "environ 4,5 Go (16 Go de RAM recommandés)",
+    "moondream": "environ 1,7 Go (environ 2,5 Go en RAM ; modèle vision, images)",
 }
 
 
