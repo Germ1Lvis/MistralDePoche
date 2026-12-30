@@ -52,3 +52,17 @@ def test_model_default_is_small():
 def test_model_size_hint():
     assert "4,5" in ollama_setup.model_size_hint("mistral:7b")
     assert ollama_setup.model_size_hint("inconnu:99b") != ""
+
+
+def test_build_rm_command(monkeypatch):
+    """S4 (ADR-9) : suppression d'un modèle via ollama rm."""
+    monkeypatch.setattr(ollama_setup, "ollama_executable", lambda: "C:/ollama/ollama.exe")
+    assert ollama_setup.build_rm_command("gemma3:1b") == [
+        "C:/ollama/ollama.exe", "rm", "gemma3:1b",
+    ]
+
+
+def test_build_rm_command_raises_without_exe(monkeypatch):
+    monkeypatch.setattr(ollama_setup, "ollama_executable", lambda: "")
+    with pytest.raises(RuntimeError):
+        ollama_setup.build_rm_command("gemma3:1b")

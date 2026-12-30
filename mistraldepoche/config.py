@@ -15,6 +15,10 @@ DEFAULT_CONFIG = {
     "ollama_base_url": "http://localhost:11434",
     "ollama_model_default": "gemma3:1b",
     "ollama_vision_model_default": "moondream",
+    # S4 (ADR-9) : modèle du relais de traduction des réponses vision.
+    # Dédié car le contexte d'une description d'image est petit : un gros
+    # modèle de chat peut traduire sans coût RAM excessif (E11a).
+    "ollama_translation_model_default": "gemma3:1b",
     "default_agent": "mistral_base",
 }
 

@@ -14,7 +14,7 @@ Client Mistral portable en Python pour Windows : discute avec Mistral (ou tes ag
 - **Cloud ou local** (V1.2) :
   - **LOCAL par défaut** (Ollama, 100 % offline) ; badge 🖥️ LOCAL / ☁️ CLOUD affiché avant chaque réponse
   - Bascule par boutons explicites, le choix est persisté ; CLOUD grisé sans clé API, AUTO disponible via `config.json`
-- **Panneau « ⚙️ Modèles »** (V1.2) : liste des modèles Ollama installés (rafraîchissable), RAM totale de la machine et recommandations par profil 4 / 8 / 16 Go (surchargeables)
+- **Panneau « ⚙️ Modèles »** (V1.2) : liste des modèles Ollama installés (rafraîchissable), RAM totale de la machine et recommandations par profil 4 / 8 / 16 Go (surchargeables) ; téléchargement et suppression d'un modèle avec confirmation explicite ; radios **chat / vision / traduction** (le relais vision traduit via le modèle de traduction, l'architecture anglais + relais est conservée quel que soit le modèle vision)
 - **Streaming** : les réponses s'affichent au fil de l'eau
 - **Réponse injectable** : bouton pour copier la réponse, ou la coller directement à la place de la sélection (depuis la fenêtre)
 
@@ -95,6 +95,8 @@ Configuration (`config.json`, créé au premier lancement) :
   "mistral_base_url": "https://api.mistral.ai/v1",
   "ollama_base_url": "http://localhost:11434",
   "ollama_model_default": "gemma3:1b",
+  "ollama_vision_model_default": "moondream",
+  "ollama_translation_model_default": "gemma3:1b",
   "default_agent": "mistral_base"
 }
 ```

@@ -105,6 +105,14 @@ def poc_vision_model(config: dict) -> str:
     return config.get("ollama_vision_model_default", "moondream")
 
 
+def poc_translation_model(config: dict) -> str:
+    """Modèle du relais de traduction des réponses vision (S4, ADR-9) :
+    clé dédiée ollama_translation_model_default, repli sur le modèle de
+    chat. L'architecture anglais + relais reste identique quel que soit
+    le modèle vision (E11a)."""
+    return config.get("ollama_translation_model_default") or poc_model(config, "ollama")
+
+
 def build_vision_messages(user_text: str, images: list = None) -> list:
     """Messages pour une demande d'analyse d'image (modèle vision local).
 
@@ -144,7 +152,7 @@ def translate_vision_reply(config: dict, text: str) -> tuple:
     try:
         translated = chat_ollama(
             config=config,
-            model=poc_model(config, "ollama"),
+            model=poc_translation_model(config),
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": question},
@@ -1079,10 +1087,12 @@ class ChatPoc(tk.Tk):
         self._append(f"Backend : {BACKEND_LABELS[target]}{note}\n", "meta")
 
     def _open_models_panel(self):
-        """Panneau Modèles, section lecture (ADR-9, S3) : modèles installés
-        via GET /api/tags, profil machine par RAM TOTALE
-        (GlobalMemoryStatusEx), recommandations 4/8/16 Go surchargeables.
-        Les actions (pull, rm, radios chat/vision/traduction) sont S4."""
+        """Panneau Modèles (ADR-9) : lecture S3 (modèles installés via GET
+        /api/tags, profil machine par RAM TOTALE, recommandations 4/8/16 Go
+        surchargeables) + actions S4 (téléchargement et suppression avec
+        validation explicite, radios chat/vision/traduction persistées en
+        config). L'architecture anglais + relais de traduction reste
+        identique quel que soit le modèle vision (E11a)."""
         panel = tk.Toplevel(self)
         panel.title("Modèles")
         panel.configure(bg=BG)
@@ -1146,6 +1156,7 @@ class ChatPoc(tk.Tk):
                 "ollama_model_default", ollama_setup.MODEL_DEFAULT
             )
             vision_model = poc_vision_model(self.config)
+            translation_model = poc_translation_model(self.config)
             lines = []
             for m in models:
                 marker = ""
@@ -1153,8 +1164,11 @@ class ChatPoc(tk.Tk):
                     marker = "  ← chat"
                 elif m["name"] == vision_model:
                     marker = "  ← vision"
+                elif m["name"] == translation_model:
+                    marker = "  ← traduction"
                 lines.append(f"- {m['name']} ({m['size_gb']} Go sur disque){marker}")
             models_text.insert("1.0", "\n".join(lines) if lines else "Aucun modèle installé.")
+            rebuild_roles(models)
 
         def refresh_models():
             status_label.config(text="Interrogation d'Ollama...")
@@ -1183,6 +1197,144 @@ class ChatPoc(tk.Tk):
             command=refresh_models, relief="groove", cursor="hand2",
         ).pack(padx=6, pady=(0, 6))
         status_label.pack(fill="x", padx=6, pady=(0, 4))
+
+        # --- Actions S4 (ADR-9) : pull / rm avec validation explicite ---
+        action_row = tk.Frame(models_frame, bg=BG)
+        action_row.pack(fill="x", padx=6, pady=(0, 6))
+        tk.Label(action_row, text="Modèle :", bg=BG, fg="#555").pack(side="left")
+        model_entry = tk.Entry(action_row, width=18)
+        model_entry.pack(side="left", padx=(4, 6))
+        model_entry.insert(
+            "0", self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
+        )
+        state["models"] = []
+
+        def run_model_action(action, model):
+            """Lance pull ou rm dans un thread ; le résultat revient au
+            panneau s'il existe encore (garde QA S3)."""
+
+            def worker():
+                ok = action(model)
+
+                def apply_result():
+                    if not panel.winfo_exists():
+                        return
+                    if ok:
+                        status_label.config(text=f"{model} : opération terminée ✔")
+                    else:
+                        status_label.config(text=f"Échec de l'opération sur {model}.")
+                    refresh_models()
+
+                try:
+                    self.after(0, apply_result)
+                except RuntimeError:
+                    pass  # l'app se ferme pendant l'opération : rien à afficher
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def pull_selected():
+            model = model_entry.get().strip()
+            if not model:
+                status_label.config(text="Saisissez un nom de modèle (ex : gemma3:1b).")
+                return
+            if not self._ask_yesno(
+                f"Télécharger le modèle {model} ?\n"
+                f"Taille : {ollama_setup.model_size_hint(model)}.\n\n"
+                "Le téléchargement vient d'Ollama (ollama.com) ; le modèle "
+                "vit ensuite en local sur ce PC."
+            ):
+                return
+            status_label.config(text=f"Téléchargement de {model} en cours...")
+            run_model_action(ollama_setup.pull_model, model)
+
+        def remove_selected():
+            model = model_entry.get().strip()
+            installed = [m["name"] for m in state["models"]]
+            if not model or model not in installed:
+                status_label.config(
+                    text=f"{model or '?'} n'est pas dans la liste des modèles installés."
+                )
+                return
+            roles = [
+                label for key, label in ROLE_LABELS
+                if self.config.get(key) == model
+            ]
+            warn = ""
+            if roles:
+                warn = f"\n\nAttention : il est actif comme {', '.join(roles)}."
+            if not self._ask_yesno(
+                f"Supprimer le modèle {model} du disque ?\n"
+                f"L'espace disque est libéré ; il pourra être retéléchargé.{warn}"
+            ):
+                return
+            status_label.config(text=f"Suppression de {model} en cours...")
+            run_model_action(ollama_setup.rm_model, model)
+
+        tk.Button(
+            action_row, text="⬇️ Télécharger", command=pull_selected,
+            relief="groove", cursor="hand2",
+        ).pack(side="left", padx=(0, 6))
+        tk.Button(
+            action_row, text="🗑️ Supprimer", command=remove_selected,
+            relief="groove", cursor="hand2",
+        ).pack(side="left")
+
+        # --- Radios S4 (ADR-9) : rôles chat / vision / traduction ---
+        roles_frame = tk.LabelFrame(panel, text="Rôles des modèles", bg=BG, fg="#555")
+        roles_frame.pack(fill="x", padx=10, pady=(0, 8))
+        ROLE_LABELS = [
+            ("ollama_model_default", "Chat"),
+            ("ollama_vision_model_default", "Vision"),
+            ("ollama_translation_model_default", "Traduction (relais vision)"),
+        ]
+        role_vars = {key: tk.StringVar() for key, _ in ROLE_LABELS}
+
+        def persist_role(key):
+            model = role_vars[key].get()
+            if not model:
+                return
+            self.config[key] = model
+            note = ""
+            try:
+                save_config({key: model})
+            except OSError as exc:
+                note = f" (échec de la sauvegarde en config : {exc})"
+            label = dict(ROLE_LABELS)[key]
+            status_label.config(text=f"Rôle {label} → {model}{note}")
+
+        def rebuild_roles(models):
+            for child in roles_frame.winfo_children():
+                child.destroy()
+            names = [m["name"] for m in models]
+            state["models"] = models
+            if not names:
+                tk.Label(
+                    roles_frame,
+                    text="Aucun modèle installé : téléchargez-en un ci-dessus.",
+                    bg=BG, fg="#666", anchor="w",
+                ).pack(fill="x", padx=6, pady=4)
+                return
+            for key, label in ROLE_LABELS:
+                row = tk.Frame(roles_frame, bg=BG)
+                row.pack(fill="x", padx=6, pady=1)
+                tk.Label(
+                    row, text=f"{label} :", bg=BG, fg="#555",
+                    width=26, anchor="w",
+                ).pack(side="left")
+                current = self.config.get(key) or ""
+                role_vars[key].set(current if current in names else "")
+                for name in names:
+                    tk.Radiobutton(
+                        row, text=name, variable=role_vars[key], value=name,
+                        command=lambda k=key: persist_role(k),
+                        bg=BG, anchor="w",
+                    ).pack(side="left", padx=(0, 8))
+                if current and current not in names:
+                    tk.Label(
+                        row, text=f"(actuel : {current}, absent)",
+                        bg=BG, fg="#a33", anchor="w",
+                    ).pack(side="left")
+
         refresh_models()
 
     def _set_context(self, text: str):

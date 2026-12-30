@@ -966,3 +966,70 @@ def test_models_panel_survives_close_during_fetch():
     assert "RuntimeError" in source, (
         "l'arrêt de l'app pendant le fetch ne doit pas produire d'error.log"
     )
+
+
+# --- V1.2 S4 (ADR-9) : panneau Modèles, actions + rôles ---
+
+
+def test_poc_translation_model_dedicated_with_chat_fallback():
+    """S4 : le relais vision utilise un modèle de TRADUCTION dédié
+    (clé ollama_translation_model_default), avec repli sur le modèle de
+    chat si la clé est absente."""
+    dedicated = poc.poc_translation_model(
+        {"ollama_translation_model_default": "mistral:7b"}
+    )
+    assert dedicated == "mistral:7b"
+    fallback = poc.poc_translation_model({"ollama_model_default": "gemma3:1b"})
+    assert fallback == "gemma3:1b", "sans clé dédiée : repli sur le modèle de chat"
+
+
+def test_default_config_declares_translation_model():
+    from mistraldepoche import config as config_mod
+
+    assert config_mod.DEFAULT_CONFIG["ollama_translation_model_default"], (
+        "le rôle traduction doit avoir un défaut (merge load_config)"
+    )
+
+
+def test_translate_vision_reply_uses_translation_model(monkeypatch):
+    """S4 : le relais de traduction passe par le modèle de TRADUCTION, pas
+    forcément le modèle de chat (E11a : sur 16 Go, un modèle plus gros)."""
+    captured = {}
+
+    def fake_chat_ollama(config=None, model=None, messages=None, **kwargs):
+        captured["model"] = model
+        return "Un chat noir dort sur un canape."
+
+    monkeypatch.setattr(poc, "chat_ollama", fake_chat_ollama)
+    config = {
+        "ollama_model_default": "gemma3:1b",
+        "ollama_translation_model_default": "mistral:7b",
+    }
+    french, error = poc.translate_vision_reply(config, "A black cat sleeps.")
+    assert error == "" and french
+    assert captured["model"] == "mistral:7b", (
+        "le relais doit utiliser le modèle de traduction dédié"
+    )
+
+
+def test_models_panel_actions_with_explicit_validation():
+    """S4 (ADR-9) : pull et rm demandent une validation explicite
+    (ask_yesno), tournent en thread, reviennent avec la garde QA S3."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "Télécharger" in source and "Supprimer" in source
+    assert "_ask_yesno" in source, "pull ET rm exigent une validation explicite"
+    assert "ollama_setup.pull_model" in source
+    assert "ollama_setup.rm_model" in source
+    assert "threading.Thread" in source, "les opérations longues ne gèlent pas l'UI"
+    assert "winfo_exists" in source, "garde QA S3 conservée dans les callbacks"
+
+
+def test_models_panel_roles_persist_in_config():
+    """S4 (ADR-9) : radios chat / vision / traduction persistées en config
+    via save_config ; le rôle absent de la liste reste visible."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "ollama_model_default" in source
+    assert "ollama_vision_model_default" in source
+    assert "ollama_translation_model_default" in source
+    assert "save_config" in source, "le choix de rôle est persisté (comme S2)"
+    assert "rebuild_roles" in source, "les radios suivent la liste installée"
