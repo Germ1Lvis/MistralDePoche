@@ -6,7 +6,10 @@ import sys
 from pathlib import Path
 
 DEFAULT_CONFIG = {
-    "backend": "auto",
+    # E04 (décision du 30/12) : LOCAL est le backend par défaut au
+    # lancement. Le mode "auto" (cloud dès qu'une clé est présente)
+    # reste disponible dans les réglages / config.json.
+    "backend": "ollama",
     "mistral_api_key_env": "MISTRAL_API_KEY",
     "mistral_base_url": "https://api.mistral.ai/v1",
     "ollama_base_url": "http://localhost:11434",

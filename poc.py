@@ -43,7 +43,7 @@ from mistraldepoche import ollama_setup
 from mistraldepoche.backends import chat, chat_ollama
 from mistraldepoche import capture as capture_mod
 from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
-from mistraldepoche.config import load_config, mistral_api_key, resolve_backend
+from mistraldepoche.config import load_config, mistral_api_key, resolve_backend, save_config
 
 # Version affichée dans le titre de la fenêtre (V1.1 = lecture riche).
 APP_VERSION = "1.1"
@@ -62,6 +62,26 @@ SYSTEM_PROMPT_VISION = (
 )
 
 MODEL_CLOUD = "mistral-small-latest"
+
+# V1.2 Transparence (ADR-8) : libellés et rappel de bascule CLOUD.
+BACKEND_LABELS = {
+    "ollama": "🖥️ LOCAL (Ollama)",
+    "mistral": "☁️ CLOUD (API Mistral)",
+}
+
+CLOUD_ONLINE_NOTICE = (
+    "⚠️ Mode CLOUD : vos requêtes partent en ligne (API Mistral). "
+    "Les images jointes restent analysées en LOCAL."
+)
+
+
+def backend_badge(backend: str, model: str) -> str:
+    """Ligne meta affichée avant chaque réponse (ADR-8) : l'état
+    LOCAL/CLOUD est visible à CHAQUE message, pas seulement en tête."""
+    if backend == "mistral":
+        return f"→ ☁️ CLOUD · {model} (API Mistral)"
+    return f"→ 🖥️ LOCAL · {model} (Ollama)"
+
 
 BG = "#f4f0fa"
 ACCENT = "#fb5607"
@@ -647,6 +667,9 @@ class ChatPoc(tk.Tk):
         self.selected_text = selected_text
         self.config = load_config()
         self.backend = resolve_backend(self.config)
+        # ADR-8 : le rappel « vos requêtes partent en ligne » ne s'affiche
+        # qu'une fois par session, au PREMIER passage CLOUD.
+        self._cloud_notice_shown = False
         self.history: list = []
         self.attached_images: list = []  # [{"name": ..., "b64": ...}, ...]
         self._build_ui()
@@ -699,6 +722,21 @@ class ChatPoc(tk.Tk):
         self.backend_label = tk.Label(top, bg=BG, fg="#666")
         self.backend_label.pack(side="right")
         self._set_backend_label()
+        # ADR-8 : boutons de bascule explicite 🖥️ LOCAL / ☁️ CLOUD.
+        # Le clic EST la validation E04 ; le choix est persisté en config.
+        self.local_btn = tk.Button(
+            top, text="🖥️ LOCAL",
+            command=lambda: self._switch_backend("ollama"),
+            relief="groove", cursor="hand2",
+        )
+        self.local_btn.pack(side="left")
+        self.cloud_btn = tk.Button(
+            top, text="☁️ CLOUD",
+            command=lambda: self._switch_backend("mistral"),
+            relief="groove", cursor="hand2",
+        )
+        self.cloud_btn.pack(side="left", padx=(6, 0))
+        self._refresh_backend_buttons()
         tk.Button(
             top, text="📂 Joindre un fichier",
             command=self._attach_file, relief="groove", cursor="hand2",
@@ -868,6 +906,7 @@ class ChatPoc(tk.Tk):
         """Relance le diagnostic de démarrage (après installation d'Ollama p. ex.)."""
         self.backend = resolve_backend(self.config)
         self._set_backend_label()
+        self._refresh_backend_buttons()
         self.install_ollama_btn.pack_forget()
         self.pull_model_btn.pack_forget()
         threading.Thread(target=self._status_check, daemon=True).start()
@@ -989,11 +1028,46 @@ class ChatPoc(tk.Tk):
         self.after(0, self._refresh_status)
 
     def _set_backend_label(self):
-        text = {
-            "mistral": "☁️ API Mistral",
-            "ollama": "🖥️ Ollama (local)",
-        }.get(self.backend, self.backend)
+        text = BACKEND_LABELS.get(self.backend, self.backend)
         self.backend_label.config(text=text)
+
+    def _refresh_backend_buttons(self):
+        """Boutons 🖥️ LOCAL / ☁️ CLOUD (ADR-8) : le backend actif est
+        grisé ; CLOUD reste grisé tant qu'aucune clé API n'existe."""
+        self.local_btn.config(
+            state="disabled" if self.backend == "ollama" else "normal"
+        )
+        if self.backend == "mistral":
+            self.cloud_btn.config(state="disabled")
+        else:
+            self.cloud_btn.config(
+                state="normal" if mistral_api_key(self.config) else "disabled"
+            )
+
+    def _switch_backend(self, target: str):
+        """Bascule explicite LOCAL/CLOUD (ADR-8, E04) : le clic est la
+        validation, le choix est persisté dans config.json (S1 l'écrit à
+        côté de l'exe). Premier passage CLOUD de la session : rappel
+        « vos requêtes partent en ligne »."""
+        if target not in ("ollama", "mistral"):
+            return
+        if target == self.backend:
+            return
+        if target == "mistral" and not mistral_api_key(self.config):
+            return
+        if target == "mistral" and not self._cloud_notice_shown:
+            self._cloud_notice_shown = True
+            self._append(f"{CLOUD_ONLINE_NOTICE}\n\n", "meta")
+        self.backend = target
+        self.config["backend"] = target
+        note = ""
+        try:
+            save_config({"backend": target})
+        except OSError as exc:
+            note = f" (échec de la sauvegarde en config : {exc})"
+        self._set_backend_label()
+        self._refresh_backend_buttons()
+        self._append(f"Backend : {BACKEND_LABELS[target]}{note}\n", "meta")
 
     def _set_context(self, text: str):
         self.ctx_text.configure(state="normal")
@@ -1014,8 +1088,12 @@ class ChatPoc(tk.Tk):
                 note = " (échec setx : clé conservée pour cette session uniquement)"
         self.backend = apply_api_key(self.config, key)
         self._set_backend_label()
+        self._refresh_backend_buttons()
         self.key_frame.pack_forget()
-        self._append(f"Clé appliquée pour cette session → backend : {self.backend}{note}\n", "meta")
+        hint = ""
+        if self.backend == "ollama":
+            hint = " (bouton ☁️ CLOUD débloqué : clic pour discuter en ligne)"
+        self._append(f"Clé appliquée pour cette session → backend : {self.backend}{note}{hint}\n", "meta")
 
     def on_hotkey(self):
         _debug_trace("Ctrl+Alt+M : raccourci reçu")
@@ -1204,6 +1282,7 @@ class ChatPoc(tk.Tk):
         else:
             messages = build_messages(self.selected_text, self.history, user_text)
         self.history.append({"role": "user", "content": user_text})
+        self._append(f"{backend_badge(backend, model)}\n\n", "meta")
         self._append("✨ ", "assistant")
         self._append_thinking()
         started = time.time()

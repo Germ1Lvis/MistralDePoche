@@ -89,7 +89,7 @@ Configuration (`config.json`, créé au premier lancement) :
 
 ```json
 {
-  "backend": "auto",
+  "backend": "ollama",
   "mistral_api_key_env": "MISTRAL_API_KEY",
   "mistral_base_url": "https://api.mistral.ai/v1",
   "ollama_base_url": "http://localhost:11434",
@@ -98,8 +98,14 @@ Configuration (`config.json`, créé au premier lancement) :
 }
 ```
 
-- `"backend": "auto"` → cloud si clé API présente, sinon local Ollama
-- `"backend": "mistral"` / `"backend": "ollama"` → force le mode
+**LOCAL ou CLOUD ?** (V1.2)
+
+- **LOCAL est le backend par défaut** : l'app discute via Ollama, rien ne part en ligne.
+- Deux boutons en haut de fenêtre : **🖥️ LOCAL** / **☁️ CLOUD** (grisé tant qu'aucune clé API n'est définie). Le clic bascule et **persiste le choix** dans `config.json`.
+- Chaque réponse est précédée d'une ligne meta : `→ 🖥️ LOCAL · gemma3:1b (Ollama)` ou `→ ☁️ CLOUD · mistral-small-latest (API Mistral)`.
+- Premier passage en CLOUD d'une session : rappel « vos requêtes partent en ligne ». Les images jointes restent toujours analysées en LOCAL.
+- `"backend": "auto"` reste possible (cloud dès qu'une clé est présente) en l'écrivant dans `config.json`.
+- `"backend": "mistral"` / `"backend": "ollama"` → force le mode.
 
 Pour le local : [installe Ollama](https://ollama.com) puis `ollama pull gemma3:1b`. Le défaut `gemma3:1b` ( environ 0,8 Go, environ 1,5 Go en RAM ) est choisi pour tenir sur un PC modeste ( 8 Go de RAM, navigateur ouvert ) tout en restant bon en français. Avec 16 Go de RAM ou plus, `mistral:7b` ( environ 4,5 Go ) offre une meilleure qualité : changer `ollama_model_default` dans `config.json` puis `ollama pull mistral:7b`.
 

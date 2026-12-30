@@ -802,3 +802,132 @@ def test_log_exception_writes_real_errors(tmp_path, monkeypatch):
         import sys as _sys
         poc.log_exception(type(exc), exc, exc.__traceback__)
     assert log.exists() and "boom" in log.read_text(encoding="utf-8")
+
+
+# --- V1.2 S2 (ADR-8) : badge LOCAL/CLOUD + bascule explicite ---
+
+
+class _FakeBackendBtn:
+    def __init__(self):
+        self.states = []
+
+    def config(self, state=None):
+        self.states.append(state)
+
+
+class _FakeSwitchApp:
+    """App minimal pour tester les methodes de bascule sans Tk reel."""
+
+    def __init__(self):
+        self.backend = "ollama"
+        self.config = {}
+        self._cloud_notice_shown = False
+        self.appended = []
+        self.local_btn = _FakeBackendBtn()
+        self.cloud_btn = _FakeBackendBtn()
+
+    def _append(self, text, tag):
+        self.appended.append((text, tag))
+
+    def _set_backend_label(self):
+        pass
+
+    def _refresh_backend_buttons(self):
+        poc.ChatPoc._refresh_backend_buttons(self)
+
+
+def test_default_backend_is_local():
+    """E04 (decision du 30/12) : LOCAL est le backend par defaut au
+    lancement ; AUTO reste disponible via config.json."""
+    from mistraldepoche import config as config_mod
+
+    assert config_mod.DEFAULT_CONFIG["backend"] == "ollama", (
+        "le defaut doit etre LOCAL, pas auto (cloud des qu'une cle existe)"
+    )
+
+
+def test_backend_badge_local_and_cloud():
+    """ADR-8 : la ligne meta avant chaque reponse nomme le backend et le
+    modele, dans les deux sens."""
+    local = poc.backend_badge("ollama", "gemma3:1b")
+    assert "🖥️ LOCAL" in local, local
+    assert "gemma3:1b" in local
+    assert "(Ollama)" in local
+    cloud = poc.backend_badge("mistral", "mistral-small-latest")
+    assert "☁️ CLOUD" in cloud, cloud
+    assert "mistral-small-latest" in cloud
+    assert "(API Mistral)" in cloud
+
+
+def test_send_shows_backend_badge_before_reply():
+    """ADR-8 : le badge doit etre insere dans _send AVANT la reponse,
+    pour chaque message (source-scan, comme les conventions du lot 1)."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert "backend_badge" in source, (
+        "chaque requete doit afficher la ligne meta LOCAL/CLOUD"
+    )
+
+
+def test_switch_backend_to_cloud_persists_and_warns(monkeypatch):
+    """ADR-8/E04 : le clic CLOUD persiste 'backend' en config et affiche
+    le rappel en ligne UNE SEULE fois par session."""
+    saved = []
+    monkeypatch.setattr(poc, "save_config", lambda cfg: saved.append(dict(cfg)))
+    monkeypatch.setattr(poc, "mistral_api_key", lambda cfg: "une-cle")
+    app = _FakeSwitchApp()
+    poc.ChatPoc._switch_backend(app, "mistral")
+    assert app.backend == "mistral"
+    assert app.config["backend"] == "mistral"
+    assert saved == [{"backend": "mistral"}], "le choix doit etre persiste"
+    texts = [t for t, _ in app.appended]
+    assert any("partent en ligne" in t for t in texts), (
+        "le premier passage CLOUD doit rappeler que les requetes partent en ligne"
+    )
+    # Le rappel ne s'affiche qu'une fois par session, meme apres un aller-retour.
+    app.appended.clear()
+    saved.clear()
+    poc.ChatPoc._switch_backend(app, "ollama")
+    poc.ChatPoc._switch_backend(app, "mistral")
+    assert not any("partent en ligne" in t for t, _ in app.appended), (
+        "le rappel en ligne doit rester unique par session"
+    )
+
+
+def test_switch_backend_cloud_without_key_ignored(monkeypatch):
+    """ADR-8 : CLOUD sans cle API ne fait rien (bouton grise)."""
+    saved = []
+    monkeypatch.setattr(poc, "save_config", lambda cfg: saved.append(dict(cfg)))
+    monkeypatch.setattr(poc, "mistral_api_key", lambda cfg: "")
+    app = _FakeSwitchApp()
+    poc.ChatPoc._switch_backend(app, "mistral")
+    assert app.backend == "ollama"
+    assert saved == []
+    assert app.appended == []
+
+
+def test_switch_backend_same_target_ignored(monkeypatch):
+    """Bascule vers le backend deja actif : aucun doublon d'affichage."""
+    monkeypatch.setattr(poc, "save_config", lambda cfg: None)
+    app = _FakeSwitchApp()
+    poc.ChatPoc._switch_backend(app, "ollama")
+    assert app.appended == []
+
+
+def test_refresh_backend_buttons_states(monkeypatch):
+    """ADR-8 : le backend ACTIF est grise ; CLOUD reste grise sans cle."""
+    app = _FakeSwitchApp()
+
+    monkeypatch.setattr(poc, "mistral_api_key", lambda cfg: "une-cle")
+    app.backend = "ollama"
+    poc.ChatPoc._refresh_backend_buttons(app)
+    assert app.local_btn.states[-1] == "disabled", "backend actif LOCAL = grise"
+    assert app.cloud_btn.states[-1] == "normal", "cle presente = CLOUD cliquable"
+
+    monkeypatch.setattr(poc, "mistral_api_key", lambda cfg: "")
+    poc.ChatPoc._refresh_backend_buttons(app)
+    assert app.cloud_btn.states[-1] == "disabled", "sans cle, CLOUD reste grise"
+
+    app.backend = "mistral"
+    poc.ChatPoc._refresh_backend_buttons(app)
+    assert app.cloud_btn.states[-1] == "disabled", "backend actif CLOUD = grise"
+    assert app.local_btn.states[-1] == "normal"
