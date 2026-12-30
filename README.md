@@ -11,9 +11,10 @@ Client Mistral portable en Python pour Windows : discute avec Mistral (ou tes ag
 - **Gestion de la conversation** : « 🧹 Nouvelle conversation » efface tout (historique, contexte, affichage) ; « ↩️ Retirer le dernier échange » fait oublier au modèle la dernière question et sa réponse.
 - **Fenêtre de chat flottante** : une petite fenêtre toujours au-dessus qui s'ouvre avec le texte sélectionné en contexte
 - **Choix de l'agent** : menu déroulant pour choisir entre Mistral base ou tes agents personnalisés (prompts système définis dans `agents/`)
-- **Cloud ou local** :
-  - API Mistral (cloud) par défaut — réutilise les prompts système de tes agents Le Chat
-  - Fallback/repli automatique (ou forcé) sur **Ollama** en local (100 % offline, pour un PC avec GPU)
+- **Cloud ou local** (V1.2) :
+  - **LOCAL par défaut** (Ollama, 100 % offline) ; badge 🖥️ LOCAL / ☁️ CLOUD affiché avant chaque réponse
+  - Bascule par boutons explicites, le choix est persisté ; CLOUD grisé sans clé API, AUTO disponible via `config.json`
+- **Panneau « ⚙️ Modèles »** (V1.2) : liste des modèles Ollama installés (rafraîchissable), RAM totale de la machine et recommandations par profil 4 / 8 / 16 Go (surchargeables)
 - **Streaming** : les réponses s'affichent au fil de l'eau
 - **Réponse injectable** : bouton pour copier la réponse, ou la coller directement à la place de la sélection (depuis la fenêtre)
 

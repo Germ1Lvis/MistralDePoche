@@ -931,3 +931,24 @@ def test_refresh_backend_buttons_states(monkeypatch):
     poc.ChatPoc._refresh_backend_buttons(app)
     assert app.cloud_btn.states[-1] == "disabled", "backend actif CLOUD = grise"
     assert app.local_btn.states[-1] == "normal"
+
+
+# --- V1.2 S3 (ADR-9) : panneau Modèles, section lecture ---
+
+
+def test_models_button_opens_panel():
+    """ADR-9 : le bouton ⚙️ Modèles doit ouvrir le panneau (source-scan,
+    conventions du lot 1)."""
+    build_source = inspect.getsource(poc.ChatPoc._build_ui)
+    assert "_open_models_panel" in build_source, "le bouton doit cibler le panneau Modèles"
+
+
+def test_models_panel_reads_tags_and_ram():
+    """S3 : le panneau liste les modèles via /api/tags et affiche la RAM
+    TOTALE (pas la RAM libre) avec recommandations surchargeables."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "fetch_installed_models" in source, "lecture via GET /api/tags (zéro dépendance)"
+    assert "system_info.total_ram_gb" in source, "profil machine par RAM totale"
+    assert "recommendations_text" in source, "recommandations 4/8/16 Go affichées"
+    assert "Rafraîchir" in source, "la liste doit être rafraîchissable"
+    assert "threading.Thread" in source, "l'interrogation ne doit pas geler l'UI"

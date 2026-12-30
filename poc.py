@@ -44,6 +44,8 @@ from mistraldepoche.backends import chat, chat_ollama
 from mistraldepoche import capture as capture_mod
 from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
 from mistraldepoche.config import load_config, mistral_api_key, resolve_backend, save_config
+from mistraldepoche.ollama_models import fetch_installed_models
+from mistraldepoche import system_info
 
 # Version affichée dans le titre de la fenêtre (V1.1 = lecture riche).
 APP_VERSION = "1.1"
@@ -741,6 +743,13 @@ class ChatPoc(tk.Tk):
             top, text="📂 Joindre un fichier",
             command=self._attach_file, relief="groove", cursor="hand2",
         ).pack(side="left")
+        # ADR-9 (S3) : panneau Modèles, section lecture (liste /api/tags,
+        # RAM totale, recommandations 4/8/16 Go). Les actions (pull, rm,
+        # radios) arrivent avec S4.
+        tk.Button(
+            top, text="⚙️ Modèles",
+            command=self._open_models_panel, relief="groove", cursor="hand2",
+        ).pack(side="left", padx=(6, 0))
         if IS_WINDOWS:
             tk.Button(
                 top, text="Installer dans le menu contextuel",
@@ -1068,6 +1077,100 @@ class ChatPoc(tk.Tk):
         self._set_backend_label()
         self._refresh_backend_buttons()
         self._append(f"Backend : {BACKEND_LABELS[target]}{note}\n", "meta")
+
+    def _open_models_panel(self):
+        """Panneau Modèles, section lecture (ADR-9, S3) : modèles installés
+        via GET /api/tags, profil machine par RAM TOTALE
+        (GlobalMemoryStatusEx), recommandations 4/8/16 Go surchargeables.
+        Les actions (pull, rm, radios chat/vision/traduction) sont S4."""
+        panel = tk.Toplevel(self)
+        panel.title("Modèles")
+        panel.configure(bg=BG)
+        panel.transient(self)
+
+        machine = tk.LabelFrame(panel, text="Machine", bg=BG, fg="#555")
+        machine.pack(fill="x", padx=10, pady=8)
+        ram = system_info.total_ram_gb()
+        if ram is not None:
+            ram_line = f"RAM totale : {ram:.1f} Go"
+        else:
+            ram_line = "RAM totale : inconnue (lecture impossible sur ce système)"
+        tk.Label(machine, text=ram_line, bg=BG, fg="#222", anchor="w").pack(
+            fill="x", padx=6
+        )
+
+        state = {"profile": system_info.ram_profile(ram)}
+        profile_label = tk.Label(machine, bg=BG, fg="#222", anchor="w")
+        reco_text = tk.Text(machine, height=6, wrap="word", relief="flat", bg=BG)
+
+        def show_profile():
+            profile = state["profile"]
+            origin = (
+                " (détecté)" if profile == system_info.ram_profile(ram) else " (forcé)"
+            )
+            profile_label.config(text=f"Profil : {profile} Go{origin}")
+            reco_text.delete("1.0", "end")
+            reco_text.insert("1.0", system_info.recommendations_text(profile))
+
+        row = tk.Frame(machine, bg=BG)
+        row.pack(fill="x", padx=6)
+        tk.Label(row, text="Recommandations pour :", bg=BG, fg="#555").pack(side="left")
+        for profile in ("4", "8", "16"):
+            tk.Button(
+                row, text=f"{profile} Go",
+                command=lambda p=profile: (state.update(profile=p), show_profile()),
+                relief="groove", cursor="hand2",
+            ).pack(side="left", padx=2)
+        profile_label.pack(fill="x", padx=6)
+        reco_text.pack(fill="x", padx=6, pady=(0, 6))
+        show_profile()
+
+        models_frame = tk.LabelFrame(
+            panel, text="Modèles installés (Ollama)", bg=BG, fg="#555"
+        )
+        models_frame.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        models_text = tk.Text(
+            models_frame, height=8, wrap="word", relief="flat", bg="white"
+        )
+        models_text.pack(fill="both", expand=True, padx=6, pady=6)
+        status_label = tk.Label(models_frame, text="", bg=BG, fg="#666", anchor="w")
+
+        def show_models(models, error):
+            models_text.delete("1.0", "end")
+            if error:
+                status_label.config(text=error)
+                models_text.insert("1.0", "Ollama ne répond pas.")
+                return
+            status_label.config(text=f"{len(models)} modèle(s) installé(s)")
+            chat_model = self.config.get(
+                "ollama_model_default", ollama_setup.MODEL_DEFAULT
+            )
+            vision_model = poc_vision_model(self.config)
+            lines = []
+            for m in models:
+                marker = ""
+                if m["name"] == chat_model:
+                    marker = "  ← chat"
+                elif m["name"] == vision_model:
+                    marker = "  ← vision"
+                lines.append(f"- {m['name']} ({m['size_gb']} Go sur disque){marker}")
+            models_text.insert("1.0", "\n".join(lines) if lines else "Aucun modèle installé.")
+
+        def refresh_models():
+            status_label.config(text="Interrogation d'Ollama...")
+
+            def worker():
+                models, error = fetch_installed_models(self.config)
+                self.after(0, lambda: show_models(models, error))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        tk.Button(
+            models_frame, text="🔄 Rafraîchir",
+            command=refresh_models, relief="groove", cursor="hand2",
+        ).pack(padx=6, pady=(0, 6))
+        status_label.pack(fill="x", padx=6, pady=(0, 4))
+        refresh_models()
 
     def _set_context(self, text: str):
         self.ctx_text.configure(state="normal")
@@ -1407,76 +1510,3 @@ class ChatPoc(tk.Tk):
 
 def main() -> int:
     _install_error_logging()
-    parser = argparse.ArgumentParser(
-        description="MistralDePoche : discute avec Mistral du texte sélectionné."
-    )
-    parser.add_argument(
-        "--text", default=None,
-        help="Texte passé directement (sinon capture de la sélection).",
-    )
-    parser.add_argument(
-        "--no-capture", action="store_true",
-        help="Ne pas capturer la sélection (fenêtre de chat simple).",
-    )
-    parser.add_argument(
-        "--install-menu", action="store_true",
-        help="Installe l'entrée de menu contextuel Windows (HKCU) pointant vers cet exécutable, puis quitte.",
-    )
-    parser.add_argument(
-        "--no-hotkey", action="store_true",
-        help="Désactive le raccourci global Ctrl+Alt+M.",
-    )
-    parser.add_argument(
-        "file", nargs="?", default=None,
-        help="Fichier texte à discuter (utilisé par le menu contextuel Windows).",
-    )
-    args = parser.parse_args()
-
-    if args.install_menu:
-        rc = install_context_menu()
-        if IS_WINDOWS:
-            if rc == 0:
-                messagebox.showinfo(
-                    "MistralDePoche",
-                    f"Entrée « {MENU_LABEL} » installée : clic droit sur un FICHIER\n"
-                    f"dans l'Explorateur → « {MENU_LABEL} ».\n\n"
-                    f"(Le menu contextuel Windows n'apparaît pas sur le texte\n"
-                    f"sélectionné dans les applications : utilisez Ctrl+Alt+M.)",
-                )
-            else:
-                messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
-        return rc
-    file_text = ""
-    file_image_b64 = ""
-    if args.file:
-        if Path(args.file).suffix.lower() in IMAGE_SUFFIXES:
-            # Clic droit Explorateur sur une image : même chemin que les
-            # boutons « Joindre un fichier » et « Coller une image »
-            # (retour terrain : ce chemin refusait les images, seul le
-            # routage texte existait).
-            file_image_b64, file_error = read_image_b64(args.file)
-        else:
-            file_text, file_error = read_file_text(args.file)
-        if file_error:
-            print(f"Fichier non lu : {file_error}")
-    if args.text is not None:
-        selected = args.text
-    elif file_image_b64:
-        # Une image n'est pas du texte : pas de capture du presse-papiers.
-        selected = ""
-    elif args.file and file_text:
-        selected = file_text
-    elif args.no_capture:
-        selected = ""
-    else:
-        selected = get_selected_text() or clipboard_text()
-
-    app = ChatPoc(selected_text=selected, use_hotkey=not args.no_hotkey)
-    if file_image_b64:
-        app._attach_image(Path(args.file).name, file_image_b64)
-    app.mainloop()
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
