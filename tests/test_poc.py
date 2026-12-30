@@ -1193,3 +1193,20 @@ def test_empty_reply_notice_cloud_vision_is_generic():
     message image parle du « modèle vision local », faux en cloud)."""
     source = inspect.getsource(poc.ChatPoc._send)
     assert 'empty_reply_notice(bool(images) and backend == "ollama")' in source
+
+
+def test_cloud_notice_no_longer_claims_local_images():
+    """Retour terrain 31/12 : le rappel CLOUD ne doit plus dire que les
+    images restent en LOCAL (S7 : elles peuvent partir après validation
+    explicite)."""
+    assert "restent analysées en LOCAL" not in poc.CLOUD_ONLINE_NOTICE
+    assert "partent en ligne" in poc.CLOUD_ONLINE_NOTICE
+
+
+def test_settings_button_and_panel_renamed():
+    """Retour terrain 31/12 : le panneau s'appelle Paramètres (bouton et
+    titre) ; il couvre modèles, rôles, réglages et menu contextuel."""
+    build_source = inspect.getsource(poc.ChatPoc._build_ui)
+    assert "⚙️ Paramètres" in build_source, "bouton renommé Paramètres"
+    panel_source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert 'panel.title("Paramètres")' in panel_source, "titre du panneau"

@@ -72,9 +72,12 @@ BACKEND_LABELS = {
     "mistral": "☁️ CLOUD (API Mistral)",
 }
 
+# S7 : les images jointes peuvent partir en ligne APRES validation
+# explicite (popup à chaque envoi) ; le rappel ne doit plus dire
+# qu'elles restent en LOCAL (retour terrain 31/12).
 CLOUD_ONLINE_NOTICE = (
     "⚠️ Mode CLOUD : vos requêtes partent en ligne (API Mistral). "
-    "Les images jointes restent analysées en LOCAL."
+    "Une image jointe ne part qu'après votre validation explicite."
 )
 
 # V1.2 S6 (retour terrain 31/12) : catalogue de téléchargement proposé dans
@@ -803,7 +806,7 @@ class ChatPoc(tk.Tk):
         # RAM totale, recommandations 4/8/16 Go). Les actions (pull, rm,
         # radios) arrivent avec S4.
         tk.Button(
-            top, text="⚙️ Modèles",
+            top, text="⚙️ Paramètres",
             command=self._open_models_panel, relief="groove", cursor="hand2",
         ).pack(side="left", padx=(6, 0))
         # Bouton d'installation assistée d'Ollama : affiché seulement si le
@@ -1137,7 +1140,7 @@ class ChatPoc(tk.Tk):
         L'architecture anglais + relais de traduction reste identique quel
         que soit le modèle vision (E11a)."""
         panel = tk.Toplevel(self)
-        panel.title("Modèles")
+        panel.title("Paramètres")
         panel.configure(bg=BG)
         panel.transient(self)
 
