@@ -1161,7 +1161,20 @@ class ChatPoc(tk.Tk):
 
             def worker():
                 models, error = fetch_installed_models(self.config)
-                self.after(0, lambda: show_models(models, error))
+
+                def apply_result():
+                    # QA S3 : le panneau peut avoir été fermé pendant le
+                    # fetch (timeout 2 s, Ollama absent). Toucher des
+                    # widgets détruits lèverait TclError → error.log
+                    # parasite via report_callback_exception.
+                    if not panel.winfo_exists():
+                        return
+                    show_models(models, error)
+
+                try:
+                    self.after(0, apply_result)
+                except RuntimeError:
+                    pass  # l'app se ferme pendant le fetch : rien à afficher
 
             threading.Thread(target=worker, daemon=True).start()
 

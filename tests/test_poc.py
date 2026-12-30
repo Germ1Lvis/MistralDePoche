@@ -952,3 +952,17 @@ def test_models_panel_reads_tags_and_ram():
     assert "recommendations_text" in source, "recommandations 4/8/16 Go affichées"
     assert "Rafraîchir" in source, "la liste doit être rafraîchissable"
     assert "threading.Thread" in source, "l'interrogation ne doit pas geler l'UI"
+
+
+def test_models_panel_survives_close_during_fetch():
+    """QA S3 (réserve majeure) : fermer le panneau pendant le fetch
+    (Ollama absent, timeout 2 s) ne doit PAS lever TclError sur des
+    widgets détruits -> error.log parasite. Le callback vérifie que le
+    panneau existe encore avant d'y toucher."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "winfo_exists" in source, (
+        "le callback du fetch doit vérifier panel.winfo_exists() avant de toucher aux widgets"
+    )
+    assert "RuntimeError" in source, (
+        "l'arrêt de l'app pendant le fetch ne doit pas produire d'error.log"
+    )
