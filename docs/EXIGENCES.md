@@ -34,6 +34,10 @@ C'est l'exigence de cadrage de décembre rendue visible : local par défaut,
 badge sous chaque message, bascule cloud uniquement sur proposition avec
 validation, les deux chemins testés indépendamment. Inclut le retest de
 l'accès en ligne (non encore testé sur l'exe récent).
+Décision du 30/12 (validation de Germain) : à partir de V1.2, **LOCAL est
+le backend par défaut au lancement** (le défaut AUTO actuel, cloud dès
+qu'une clé est présente, reste disponible dans les réglages) ; le CLOUD
+s'active par un clic explicite sur le bouton dédié, persisté en config.
 
 ### E05 : ergonomie
 Idées notées : le cadre de contexte affiché tout en haut, loin de la
