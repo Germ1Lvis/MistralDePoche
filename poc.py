@@ -1510,3 +1510,76 @@ class ChatPoc(tk.Tk):
 
 def main() -> int:
     _install_error_logging()
+    parser = argparse.ArgumentParser(
+        description="MistralDePoche : discute avec Mistral du texte sélectionné."
+    )
+    parser.add_argument(
+        "--text", default=None,
+        help="Texte passé directement (sinon capture de la sélection).",
+    )
+    parser.add_argument(
+        "--no-capture", action="store_true",
+        help="Ne pas capturer la sélection (fenêtre de chat simple).",
+    )
+    parser.add_argument(
+        "--install-menu", action="store_true",
+        help="Installe l'entrée de menu contextuel Windows (HKCU) pointant vers cet exécutable, puis quitte.",
+    )
+    parser.add_argument(
+        "--no-hotkey", action="store_true",
+        help="Désactive le raccourci global Ctrl+Alt+M.",
+    )
+    parser.add_argument(
+        "file", nargs="?", default=None,
+        help="Fichier texte à discuter (utilisé par le menu contextuel Windows).",
+    )
+    args = parser.parse_args()
+
+    if args.install_menu:
+        rc = install_context_menu()
+        if IS_WINDOWS:
+            if rc == 0:
+                messagebox.showinfo(
+                    "MistralDePoche",
+                    f"Entrée « {MENU_LABEL} » installée : clic droit sur un FICHIER\n"
+                    f"dans l'Explorateur → « {MENU_LABEL} ».\n\n"
+                    f"(Le menu contextuel Windows n'apparaît pas sur le texte\n"
+                    f"sélectionné dans les applications : utilisez Ctrl+Alt+M.)",
+                )
+            else:
+                messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
+        return rc
+    file_text = ""
+    file_image_b64 = ""
+    if args.file:
+        if Path(args.file).suffix.lower() in IMAGE_SUFFIXES:
+            # Clic droit Explorateur sur une image : même chemin que les
+            # boutons « Joindre un fichier » et « Coller une image »
+            # (retour terrain : ce chemin refusait les images, seul le
+            # routage texte existait).
+            file_image_b64, file_error = read_image_b64(args.file)
+        else:
+            file_text, file_error = read_file_text(args.file)
+        if file_error:
+            print(f"Fichier non lu : {file_error}")
+    if args.text is not None:
+        selected = args.text
+    elif file_image_b64:
+        # Une image n'est pas du texte : pas de capture du presse-papiers.
+        selected = ""
+    elif args.file and file_text:
+        selected = file_text
+    elif args.no_capture:
+        selected = ""
+    else:
+        selected = get_selected_text() or clipboard_text()
+
+    app = ChatPoc(selected_text=selected, use_hotkey=not args.no_hotkey)
+    if file_image_b64:
+        app._attach_image(Path(args.file).name, file_image_b64)
+    app.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
