@@ -1210,3 +1210,15 @@ def test_settings_button_and_panel_renamed():
     assert "⚙️ Paramètres" in build_source, "bouton renommé Paramètres"
     panel_source = inspect.getsource(poc.ChatPoc._open_models_panel)
     assert 'panel.title("Paramètres")' in panel_source, "titre du panneau"
+
+
+def test_attach_image_message_is_mode_aware():
+    """Retour terrain 31/12 (note 1 du merge) : en mode CLOUD, le message
+    d'attachement ne doit plus promettre que l'image restera en LOCAL
+    ( S7 : elle peut partir en ligne après validation )."""
+    source = inspect.getsource(poc.ChatPoc._attach_image)
+    assert "jamais envoyée en ligne" in source, "version LOCAL conservée"
+    assert "EN LIGNE si vous validez" in source, (
+        "en mode CLOUD le message annonce la validation explicite"
+    )
+    assert 'self.backend != "ollama"' in source, "le message suit le mode actif"

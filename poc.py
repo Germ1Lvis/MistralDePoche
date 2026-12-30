@@ -1633,9 +1633,21 @@ class ChatPoc(tk.Tk):
         """Mémorise une image jointe (envoyée avec le PROCHAIN message)."""
         self.attached_images.append({"name": name, "b64": b64})
         self._refresh_images_label()
+        # Retour terrain 31/12 : en mode CLOUD, ne plus dire que l'image
+        # restera en LOCAL ( faux depuis S7 : elle peut partir en ligne
+        # après la validation explicite au moment de l'envoi ).
+        if self.backend != "ollama":
+            privacy = (
+                "elle sera analysée en LOCAL avec le prochain message, ou "
+                "EN LIGNE si vous validez au moment de l'envoi. "
+            )
+        else:
+            privacy = (
+                "elle sera analysée en LOCAL avec le prochain message "
+                "(jamais envoyée en ligne). "
+            )
         self._append(
-            f"🖼️ Image jointe : {name} — elle sera analysée en LOCAL "
-            f"avec le prochain message (jamais envoyée en ligne). "
+            f"🖼️ Image jointe : {name} — {privacy}"
             "L'analyse est indépendante de l'historique de la discussion "
             "(modèle vision très petit).\n\n",
             "meta",
