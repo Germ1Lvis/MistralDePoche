@@ -90,8 +90,9 @@ explicite, persisté dans config.json).
   Mistral) ». Deux boutons en haut de fenêtre : 🖥️ LOCAL / ☁️ CLOUD (grisé
   sans clé API). Le clic EST la validation exigée par le cadrage E04 ; le
   choix est persisté dans config.json (`backend`). Le mode AUTO reste
-  disponible dans les réglages. Première bascule CLOUD de la session :
-  rappel « vos requêtes partent en ligne ».
+  disponible dans les réglages. Le rappel « vos requêtes partent en ligne »
+  s'affiche à CHAQUE requête envoyée en CLOUD, y compris au démarrage
+  direct en CLOUD (décision Germain 31/12).
 - Justification : l'état visible à CHAQUE message est la vraie
   transparence ; les deux backends restent testables indépendamment.
 - Alternative écartée : badge décoratif détachable de la ScrolledText

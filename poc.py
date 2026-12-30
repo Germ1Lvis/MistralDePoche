@@ -65,7 +65,8 @@ SYSTEM_PROMPT_VISION = (
 
 MODEL_CLOUD = "mistral-small-latest"
 
-# V1.2 Transparence (ADR-8) : libellés et rappel de bascule CLOUD.
+# V1.2 Transparence (ADR-8) : libellés et rappel CLOUD, affiché à chaque
+# requête qui part en ligne (décision Germain 31/12).
 BACKEND_LABELS = {
     "ollama": "🖥️ LOCAL (Ollama)",
     "mistral": "☁️ CLOUD (API Mistral)",
@@ -688,9 +689,6 @@ class ChatPoc(tk.Tk):
         self.selected_text = selected_text
         self.config = load_config()
         self.backend = resolve_backend(self.config)
-        # ADR-8 : le rappel « vos requêtes partent en ligne » ne s'affiche
-        # qu'une fois par session, au PREMIER passage CLOUD.
-        self._cloud_notice_shown = False
         self.history: list = []
         self.attached_images: list = []  # [{"name": ..., "b64": ...}, ...]
         self._build_ui()
@@ -1075,17 +1073,14 @@ class ChatPoc(tk.Tk):
     def _switch_backend(self, target: str):
         """Bascule explicite LOCAL/CLOUD (ADR-8, E04) : le clic est la
         validation, le choix est persisté dans config.json (S1 l'écrit à
-        côté de l'exe). Premier passage CLOUD de la session : rappel
-        « vos requêtes partent en ligne »."""
+        côté de l'exe). Le rappel « vos requêtes partent en ligne »
+        s'affiche dans _send, à chaque requête envoyée en CLOUD."""
         if target not in ("ollama", "mistral"):
             return
         if target == self.backend:
             return
         if target == "mistral" and not mistral_api_key(self.config):
             return
-        if target == "mistral" and not self._cloud_notice_shown:
-            self._cloud_notice_shown = True
-            self._append(f"{CLOUD_ONLINE_NOTICE}\n\n", "meta")
         self.backend = target
         self.config["backend"] = target
         note = ""
@@ -1643,6 +1638,13 @@ class ChatPoc(tk.Tk):
         else:
             backend = self.backend
             model = poc_model(self.config, self.backend)
+        if backend == "mistral":
+            # ADR-8 (décision Germain 31/12) : le rappel en ligne s'affiche
+            # à CHAQUE requête qui part en ligne, y compris quand l'app
+            # démarre directement en CLOUD (config persistée) et après un
+            # aller-retour LOCAL/CLOUD. Pas de rappel pour les images :
+            # elles sont forcées en LOCAL juste au-dessus.
+            self._append(f"{CLOUD_ONLINE_NOTICE}\n\n", "meta")
         if images:
             # Modèle vision minuscule (2K de contexte) : pas d'historique,
             # consigne française explicite (retour terrain : moondream

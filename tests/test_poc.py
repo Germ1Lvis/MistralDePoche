@@ -821,7 +821,6 @@ class _FakeSwitchApp:
     def __init__(self):
         self.backend = "ollama"
         self.config = {}
-        self._cloud_notice_shown = False
         self.appended = []
         self.local_btn = _FakeBackendBtn()
         self.cloud_btn = _FakeBackendBtn()
@@ -868,9 +867,9 @@ def test_send_shows_backend_badge_before_reply():
     )
 
 
-def test_switch_backend_to_cloud_persists_and_warns(monkeypatch):
-    """ADR-8/E04 : le clic CLOUD persiste 'backend' en config et affiche
-    le rappel en ligne UNE SEULE fois par session."""
+def test_switch_backend_to_cloud_persists(monkeypatch):
+    """ADR-8/E04 : le clic CLOUD persiste 'backend' en config. Le rappel
+    en ligne vit dans _send (à chaque requête), plus au basculement."""
     saved = []
     monkeypatch.setattr(poc, "save_config", lambda cfg: saved.append(dict(cfg)))
     monkeypatch.setattr(poc, "mistral_api_key", lambda cfg: "une-cle")
@@ -880,16 +879,19 @@ def test_switch_backend_to_cloud_persists_and_warns(monkeypatch):
     assert app.config["backend"] == "mistral"
     assert saved == [{"backend": "mistral"}], "le choix doit etre persiste"
     texts = [t for t, _ in app.appended]
-    assert any("partent en ligne" in t for t in texts), (
-        "le premier passage CLOUD doit rappeler que les requetes partent en ligne"
+    assert not any("partent en ligne" in t for t in texts), (
+        "le rappel en ligne est affiche par _send a chaque requete CLOUD,"
+        " pas au basculement"
     )
-    # Le rappel ne s'affiche qu'une fois par session, meme apres un aller-retour.
-    app.appended.clear()
-    saved.clear()
-    poc.ChatPoc._switch_backend(app, "ollama")
-    poc.ChatPoc._switch_backend(app, "mistral")
-    assert not any("partent en ligne" in t for t, _ in app.appended), (
-        "le rappel en ligne doit rester unique par session"
+
+
+def test_send_shows_online_notice_every_cloud_message():
+    """ADR-8 (décision Germain 31/12) : le rappel « vos requêtes partent
+    en ligne » s'affiche à CHAQUE requête CLOUD, y compris au démarrage
+    direct en CLOUD (source-scan, conventions du lot 1)."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert 'backend == "mistral"' in source and "CLOUD_ONLINE_NOTICE" in source, (
+        "_send doit afficher le rappel en ligne a chaque envoi CLOUD"
     )
 
 
