@@ -26,7 +26,16 @@ pouvoir se rattacher à une entrée de ce document.
 - Alternative écartée : vision cloud Pixtral par défaut (violerait le
   cadrage), gemma3:4b / llava (trop lourds pour 8 Go avec Chrome ouvert).
 - Limite assumée : moondream est petit, l'analyse reste simple (description,
-  questions directes) ; le français peut être approximatif.
+  questions directes).
+- Précision 30/12 (retour terrain) : forcer moondream en français (consigne
+  tête+queue) donnait des réponses vides ou dégénérées (« !!! »). Le prompt
+  vision est désormais en ANGLAIS (langue naturelle du modèle), et un relais
+  de traduction LOCAL (`translate_vision_reply`) fait traduire la réponse par
+  le modèle de chat local (gemma3:1b), via `chat_ollama` directement : la
+  description d'une image est une donnée locale, elle ne part jamais vers le
+  cloud. En cas d'échec de traduction, la réponse anglaise est affichée avec
+  une note ; le modèle de traduction manquant déclenche la même proposition
+  de téléchargement validée que les autres modèles.
 
 ### ADR-3 : garde-fou anti-fuite cloud (`backends.strip_images`)
 - Décision : `chat_mistral` retire le champ `images` de tous les messages

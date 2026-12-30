@@ -40,7 +40,7 @@ import requests
 
 from context_menu import COMMAND_KEY, MENU_KEY, MENU_LABEL
 from mistraldepoche import ollama_setup
-from mistraldepoche.backends import chat
+from mistraldepoche.backends import chat, chat_ollama
 from mistraldepoche import capture as capture_mod
 from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
 from mistraldepoche.config import load_config, mistral_api_key, resolve_backend
@@ -56,10 +56,9 @@ SYSTEM_PROMPT = (
 )
 
 SYSTEM_PROMPT_VISION = (
-    "Tu analyses des images pour l'utilisateur, en local sur sa machine. "
-    "Réponds en français (sauf si l'utilisateur écrit dans une autre langue). "
-    "Sois factuel et concis : décris ce que tu vois et signale ce que tu ne "
-    "sais pas lire ou identifier."
+    "You analyze images for the user, locally on their machine. "
+    "Always answer in English. Be factual and concise: describe what "
+    "you see and say what you cannot read or identify."
 )
 
 MODEL_CLOUD = "mistral-small-latest"
@@ -87,30 +86,54 @@ def poc_vision_model(config: dict) -> str:
 def build_vision_messages(user_text: str, images: list = None) -> list:
     """Messages pour une demande d'analyse d'image (modèle vision local).
 
-    moondream est très petit (1,8 Md de paramètres, 2K de contexte) :
-    PAS d'historique, une consigne courte et explicite, l'image attachée
-    au message user. La consigne de langue en tête de question aide
-    franchement, mais un si petit modèle reste parfois en anglais :
-    limite assumée (ADR-2), le remède fiable serait un modèle vision plus
-    gros, impossible avec 8 Go de RAM.
+    Retour terrain 30/12 : moondream forcé en français répondait vide ou
+    « !!! ». L'anglais est SA langue naturelle (légendes d'entraînement) :
+    on le laisse répondre en anglais, puis le petit modèle de chat local
+    traduit (voir translate_vision_reply). Toujours PAS d'historique
+    (contexte 2K), question courte, image attachée au message user.
     """
     messages = [{"role": "system", "content": SYSTEM_PROMPT_VISION}]
-    # Consigne de langue en TÊTE et en QUEUE de la question (retour terrain :
-    # moondream 1,8 Md glisse en anglais malgré une consigne unique ; la
-    # répétition en tête + queue améliore nettement le suivi, sans garantir
-    # à 100 % avec un si petit modèle).
-    user_message = {
-        "role": "user",
-        "content": (
-            "Réponds uniquement en français.\n"
-            + user_text
-            + "\n\n(Réponse attendue en français, courte et factuelle.)"
-        ),
-    }
+    question = (user_text or "").strip() or "Describe this image in detail."
+    user_message = {"role": "user", "content": question}
     if images:
         user_message["images"] = list(images)
     messages.append(user_message)
     return messages
+
+
+def translate_vision_reply(config: dict, text: str) -> tuple:
+    """Traduit en français la réponse (anglaise) du modèle vision.
+
+    Relais local (retour terrain 30/12) : moondream décrit en anglais, le
+    petit modèle de chat local (gemma3:1b) traduit. La description d'une
+    image est une donnée locale : elle ne part JAMAIS vers le cloud, le
+    relais appelle donc directement le backend Ollama. Retourne
+    (traduction, erreur), l'erreur vaut '' quand tout va bien.
+    """
+    system = (
+        "Tu es traducteur. Tu traduis fidèlement vers le français, "
+        "sans commenter, sans reformuler."
+    )
+    question = (
+        "Traduis en français ce texte, c'est la description d'une "
+        "image faite par un modèle de vision. Réponds UNIQUEMENT avec "
+        "la traduction.\n\n" + text
+    )
+    try:
+        translated = chat_ollama(
+            config=config,
+            model=poc_model(config, "ollama"),
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": question},
+            ],
+        )
+    except Exception as exc:
+        return "", f"traduction impossible : {exc}"
+    translated = translated.strip()
+    if not translated:
+        return "", "traduction vide du modèle local"
+    return translated, ""
 
 
 def empty_reply_notice(has_images: bool) -> str:
@@ -1196,7 +1219,10 @@ class ChatPoc(tk.Tk):
                     config=self.config,
                     model=model,
                     messages=messages,
-                    on_chunk=on_chunk,
+                    # Vision : pas de streaming. La réponse anglaise de
+                    # moondream n'est pas affichée telle quelle, elle
+                    # passe d'abord par le relais de traduction local.
+                    on_chunk=None if images else on_chunk,
                 )
             except Exception as exc:
                 # exc est supprime par Python a la fin du bloc except : le
@@ -1211,8 +1237,29 @@ class ChatPoc(tk.Tk):
                     self.after(0, lambda: self._ask_pull_model(model))
                 return
             reply_text = reply.strip()
+            if reply_text and images:
+                # Relais de traduction local (retour terrain 30/12) :
+                # moondream répond en anglais, le petit modèle de chat
+                # local traduit. En cas d'échec de la traduction on
+                # affiche l'anglais plutôt que rien.
+                french, trad_error = translate_vision_reply(self.config, reply_text)
+                if french:
+                    reply_text = french
+                else:
+                    note = (
+                        f"(traduction locale impossible : {trad_error} ; "
+                        "réponse originale en anglais)\n"
+                    )
+                    self.after(0, lambda: self._append(note, "meta"))
+                    if is_model_missing_error(trad_error, "ollama"):
+                        trad_model = poc_model(self.config, "ollama")
+                        self.after(0, lambda: self._ask_pull_model(trad_model))
             if reply_text:
-                self.history.append({"role": "assistant", "content": reply})
+                self.history.append({"role": "assistant", "content": reply_text})
+                if images:
+                    # Rien n'a été streamé : afficher la traduction finale.
+                    self.after(0, self._clear_thinking)
+                    self.after(0, lambda: self._append(reply_text, "assistant"))
             else:
                 # Réponse vide (retour terrain lot 1) : dire ce qui se passe
                 # au lieu d'un « Réponse terminée » seul, et ne pas polluer

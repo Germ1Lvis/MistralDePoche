@@ -554,17 +554,12 @@ def test_system_prompt_translation_rule():
     )
 
 
-def test_build_vision_messages_french_and_compact():
-    """Retour terrain : moondream repondait en anglais. La demande vision
-    doit emporter une consigne de langue explicite, sans historique."""
+def test_build_vision_messages_compact_no_history():
+    """Une demande vision n'envoie PAS d'historique (contexte 2K de
+    moondream) ; sans image jointe, pas de champ images."""
     messages = poc.build_vision_messages("Que vois-tu ?", ["abc123"])
-    assert [m["role"] for m in messages] == ["system", "user"], (
-        "une demande vision n'envoie pas d'historique (contexte 2K de moondream)"
-    )
+    assert [m["role"] for m in messages] == ["system", "user"]
     assert messages[-1]["images"] == ["abc123"]
-    assert "français" in messages[-1]["content"], (
-        "la consigne de langue doit accompagner la question"
-    )
     assert "Que vois-tu ?" in messages[-1]["content"]
     messages = poc.build_vision_messages("Describe this image")
     assert "images" not in messages[-1]
@@ -681,15 +676,72 @@ def test_on_hotkey_empty_message_is_actionnable():
     )
 
 
-def test_build_vision_messages_french_head_and_tail():
-    """Retour terrain 29/12 : moondream glisse en anglais malgre la
-    consigne de tete seule. La consigne doit encadrer la question
-    (tete ET queue), les petits modèles suivent mieux la fin."""
+def test_build_vision_messages_english_native():
+    """Retour terrain 30/12 : moondream force en francais repondait vide
+    ou « !!! ». L'anglais est sa langue naturelle : le prompt vision doit
+    etre en anglais, la traduction se fait ensuite par le relais local."""
     messages = poc.build_vision_messages("Que vois-tu ?", ["abc123"])
+    system = messages[0]["content"]
+    assert "English" in system, "le system prompt vision doit exiger l'anglais"
     content = messages[-1]["content"]
-    assert content.startswith("Réponds uniquement en français.")
-    assert content.endswith("(Réponse attendue en français, courte et factuelle.)")
-    assert "Que vois-tu ?" in content
+    assert "français" not in content, (
+        "plus de consigne francaise : elle poussait moondream au vide"
+    )
+    assert "Que vois-tu ?" in content, "la question utilisateur est conservee"
+    assert messages[-1]["images"] == ["abc123"]
+
+
+def test_build_vision_messages_default_question():
+    """Sans question, une consigne anglaise par defaut doit etre posee."""
+    messages = poc.build_vision_messages("", ["img"])
+    assert messages[-1]["content"] == "Describe this image in detail."
+
+
+def test_translate_vision_reply_uses_local_backend(monkeypatch):
+    """Le relais de traduction doit passer par Ollama (jamais le cloud :
+    une description d'image est une donnee locale) et retourner la
+    traduction."""
+    captured = {}
+
+    def fake_chat_ollama(config=None, model=None, messages=None, **kwargs):
+        captured["model"] = model
+        captured["messages"] = messages
+        return "Un chat noir dort sur un canape."
+
+    monkeypatch.setattr(poc, "chat_ollama", fake_chat_ollama)
+    config = {"ollama_model_default": "gemma3:1b"}
+    french, error = poc.translate_vision_reply(config, "A black cat sleeps on a couch.")
+    assert error == ""
+    assert french == "Un chat noir dort sur un canape."
+    assert captured["model"] == "gemma3:1b", "traduction par le modele de chat local"
+    asked = captured["messages"][-1]["content"]
+    assert "A black cat sleeps on a couch." in asked, "le texte a traduire est envoye"
+    source = inspect.getsource(poc.translate_vision_reply)
+    assert "chat_ollama" in source, "le relais doit appeler le backend local directement"
+
+
+def test_translate_vision_reply_reports_errors(monkeypatch):
+    """Traduction en echec : erreur explicite, jamais de silence."""
+
+    def fake_chat_ollama(**kwargs):
+        raise RuntimeError("modele introuvable")
+
+    monkeypatch.setattr(poc, "chat_ollama", fake_chat_ollama)
+    french, error = poc.translate_vision_reply({}, "text")
+    assert french == ""
+    assert "traduction impossible" in error
+
+
+def test_send_vision_relay_and_no_streaming():
+    """Source-scan : la vision ne streame pas (la reponse anglaise n'est
+    pas affichee telle quelle) et passe par le relais de traduction."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert "translate_vision_reply" in source, (
+        "la reponse vision doit etre traduite par le relais local"
+    )
+    assert "on_chunk=None if images else on_chunk" in source, (
+        "pas de streaming pour la vision : la traduction finale est affichee"
+    )
 
 
 def test_debug_trace_writes_log(tmp_path, monkeypatch):
