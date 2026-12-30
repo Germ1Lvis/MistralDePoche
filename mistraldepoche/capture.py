@@ -151,6 +151,22 @@ def _pyperclip_paste() -> str:
         return ""
 
 
+def _windows_foreground_is_own_console() -> bool:
+    """Vrai si la fenêtre au premier plan est la console de ce process.
+
+    Retour terrain 30/12 : dans le build console (MistralDePoche-console.exe),
+    simuler Ctrl+C pendant que NOTRE console a le focus envoie le signal à
+    nous-mêmes : Windows traduit Ctrl+C en interruption, Python lève
+    KeyboardInterrupt en pleine capture et l'app plante au démarrage
+    (MistralDePoche.error.log). Rien d'utile ne peut être sélectionné
+    dans notre propre console : on ne simule rien.
+    """
+    console = ctypes.windll.kernel32.GetConsoleWindow()
+    if not console:
+        return False
+    return console == ctypes.windll.user32.GetForegroundWindow()
+
+
 def get_selected_text() -> str:
     """Récupère le texte actuellement sélectionné dans l'application active.
 
@@ -159,13 +175,25 @@ def get_selected_text() -> str:
     """
     if not IS_WINDOWS:
         return _pyperclip_paste()
+    if _windows_foreground_is_own_console():
+        # Notre propre console a le focus (build console) : simuler Ctrl+C
+        # nous enverrait le signal d'interruption à nous-mêmes (retour
+        # terrain 30/12). Rien à sélectionner ici : repli presse-papiers.
+        _trace("capture : fenêtre active = notre console, pas de Ctrl+C simulé")
+        return ""
     _trace("capture : attente relâche Ctrl/Alt")
-    _windows_wait_modifiers_released()
-    before = _windows_get_clipboard()
-    _trace(f"capture : presse-papiers avant = {len(before)} car.")
-    _windows_send_ctrl_c()
-    selected = _windows_get_clipboard()
-    _trace(f"capture : presse-papiers après Ctrl+C simulé = {len(selected)} car.")
+    try:
+        _windows_wait_modifiers_released()
+        before = _windows_get_clipboard()
+        _trace(f"capture : presse-papiers avant = {len(before)} car.")
+        _windows_send_ctrl_c()
+        selected = _windows_get_clipboard()
+        _trace(f"capture : presse-papiers après Ctrl+C simulé = {len(selected)} car.")
+    except KeyboardInterrupt:
+        # Un Ctrl+C (console) pendant la capture n'est pas un crash :
+        # repli presse-papiers, l'app continue.
+        _trace("capture : interrompue par un Ctrl+C, repli presse-papiers")
+        return ""
     if before and selected == before:
         _trace("capture : presse-papiers inchangé (rien de nouveau copié)")
         return ""

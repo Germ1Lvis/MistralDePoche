@@ -780,3 +780,25 @@ def test_hotkey_hook_prototypes_64bit_safe():
     assert "SetWindowsHookExW.restype" in source, (
         "SetWindowsHookExW doit declarer restype c_void_p (HHOOK)"
     )
+
+
+def test_log_exception_ignores_keyboard_interrupt(tmp_path, monkeypatch):
+    """Retour terrain 30/12 : le build console ecrivait une traceback
+    error.log pour un simple Ctrl+C (arret demande par l'utilisateur).
+    KeyboardInterrupt = sortie propre, PAS un crash a journaliser."""
+    log = tmp_path / "MistralDePoche.error.log"
+    monkeypatch.setattr(poc, "_error_log_path", lambda: log)
+    poc.log_exception(KeyboardInterrupt, KeyboardInterrupt(), None)
+    assert not log.exists(), "un Ctrl+C ne doit pas ecrire d'error.log"
+
+
+def test_log_exception_writes_real_errors(tmp_path, monkeypatch):
+    """Une vraie exception doit toujours finir dans error.log."""
+    log = tmp_path / "MistralDePoche.error.log"
+    monkeypatch.setattr(poc, "_error_log_path", lambda: log)
+    try:
+        raise ValueError("boom")
+    except ValueError as exc:
+        import sys as _sys
+        poc.log_exception(type(exc), exc, exc.__traceback__)
+    assert log.exists() and "boom" in log.read_text(encoding="utf-8")

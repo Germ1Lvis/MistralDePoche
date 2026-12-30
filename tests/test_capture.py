@@ -74,3 +74,38 @@ def test_capture_has_trace_hook():
     assert "_trace(" in source, "la capture doit tracer ses etapes"
     helper = inspect.getsource(capture._windows_get_clipboard)
     assert "_trace(" in helper, "les echecs presse-papiers doivent etre traces"
+
+
+def test_capture_skips_ctrl_c_when_own_console_foreground():
+    """Retour terrain 30/12 : le build console plantait au demarrage -
+    le Ctrl+C simule partait dans SA PROPRE console (focus dessus),
+    Windows le traduisait en interruption -> KeyboardInterrupt ->
+    MistralDePoche.error.log. La capture doit detecter ce cas et ne
+    RIEN simuler."""
+    import inspect
+
+    helper = inspect.getsource(capture._windows_foreground_is_own_console)
+    assert "GetConsoleWindow" in helper, "identifier la console du process"
+    assert "GetForegroundWindow" in helper, "comparer avec la fenetre active"
+    source = inspect.getsource(capture.get_selected_text)
+    assert "_windows_foreground_is_own_console()" in source, (
+        "la capture doit verifier sa console avant de simuler Ctrl+C"
+    )
+    # Le retour vide doit arriver AVANT toute simulation de touche.
+    body = source.split("def get_selected_text", 1)[1]
+    console_check = body.index("_windows_foreground_is_own_console()")
+    send_call = body.index("_windows_send_ctrl_c()")
+    assert console_check < send_call, (
+        "le controle precede la simulation, sinon le signal part quand meme"
+    )
+
+
+def test_capture_survives_keyboard_interrupt():
+    """Un Ctrl+C pendant la capture (console) n'est pas un crash : la
+    capture doit l'avaler et rendre une chaine vide (repli presse-papiers)."""
+    import inspect
+
+    source = inspect.getsource(capture.get_selected_text)
+    assert "except KeyboardInterrupt" in source, (
+        "KeyboardInterrupt doit etre intercepte pendant la capture"
+    )

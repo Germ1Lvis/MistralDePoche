@@ -32,11 +32,11 @@ pip install -r requirements.txt
 set MISTRAL_API_KEY=...    (Windows CMD)
 $env:MISTRAL_API_KEY="..."  (PowerShell)
 
-# 4. Ajouter l'entrée au menu contextuel (à faire une seule fois, en administrateur)
-python context_menu.py install
+# 4. Ajouter l'entrée au menu contextuel (à faire une seule fois)
+MistralDePoche.exe --install-menu
 ```
 
-> ⚠️ Le script `context_menu.py install` modifie le registre Windows (`HKCU\Software\Classes\*\shell\...`, sans droits admin nécessaires pour HKCU). Pour retirer l'entrée : `python context_menu.py uninstall`.
+> ⚠️ `--install-menu` modifie le registre Windows (`HKCU\Software\Classes\*\shell\...`, sans droits admin nécessaires pour HKCU). Pour retirer l'entrée : `reg delete HKCU\Software\Classes\*\shell\MistralDePoche /f`.
 
 ## 🖱️ Utilisation
 
@@ -105,17 +105,17 @@ MistralDePoche/
 │   ├── agents.py        # Chargement des agents depuis agents/*.json
 │   ├── backends.py      # Backends Mistral API + Ollama (streaming, thread-safe)
 │   ├── ollama_setup.py  # Installation assistée d'Ollama (validation explicite)
-│   ├── capture.py       # Capture du texte sélectionné (Windows) + détection app active
-│   └── app.py           # Fenêtre de chat Tkinter
+│   └── capture.py       # Capture du texte sélectionné (Windows) + détection app active
 ├── agents/              # Définitions d'agents (JSON)
 ├── tests/
 │   ├── test_config.py
 │   ├── test_agents.py
 │   ├── test_backends.py
 │   ├── test_poc.py
+│   ├── test_capture.py
 │   └── test_ollama_setup.py
-├── context_menu.py      # Installation/retrait du menu contextuel Windows
-├── main.py              # Point d'entrée
+├── context_menu.py      # Constantes du menu contextuel Windows (clés registre)
+├── poc.py               # Application complète (fenêtre, backends, vision, raccourci)
 ├── requirements.txt
 └── README.md
 ```

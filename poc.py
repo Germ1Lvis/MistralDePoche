@@ -560,6 +560,10 @@ def log_exception(exc_type, exc, tb) -> None:
     Appelé par sys.excepthook, threading.excepthook ET report_callback_exception
     (les exceptions des callbacks Tk ne passent pas par sys.excepthook).
     """
+    if exc_type is KeyboardInterrupt:
+        # Ctrl+C dans la console = arrêt demandé par l'utilisateur, pas un
+        # crash (retour terrain 30/12) : ni error.log ni boîte de dialogue.
+        return
     import traceback
 
     path = None
