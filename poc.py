@@ -40,7 +40,7 @@ import requests
 
 from context_menu import COMMAND_KEY, MENU_KEY, MENU_LABEL
 from mistraldepoche import ollama_setup
-from mistraldepoche.backends import chat, chat_ollama
+from mistraldepoche.backends import chat, chat_mistral_vision, chat_ollama
 from mistraldepoche import capture as capture_mod
 from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
 from mistraldepoche.config import load_config, mistral_api_key, resolve_backend, save_config
@@ -1741,16 +1741,33 @@ class ChatPoc(tk.Tk):
         self._append(f"🧑 {user_text}\n\n", "user")
         images = [img["b64"] for img in self.attached_images]
         if images:
-            # Cadrage local-first : une image ne part JAMAIS en ligne.
-            # La requête est forcée sur Ollama avec le modèle vision local.
+            # Cadrage local-first : l'image reste en LOCAL par défaut.
+            # S7 (décision Germain 31/12) : en mode CLOUD, l'utilisateur
+            # décide À CHAQUE envoi, avec un avertissement explicite :
+            # valider = l'image part en ligne (API Mistral), refuser =
+            # analyse locale avec le modèle vision Ollama, comme avant.
             backend = "ollama"
             model = poc_vision_model(self.config)
             if self.backend != "ollama":
-                self._append(
-                    f"🖥️ Image jointe → analyse LOCALE avec {model} "
-                    "(vos images ne quittent jamais votre ordinateur).\n\n",
-                    "meta",
-                )
+                if self._ask_yesno(
+                    "Votre image va partir EN LIGNE pour être analysée "
+                    f"par l'API Mistral ({MODEL_CLOUD}).\n\n"
+                    "Valider pour l'envoyer ; sinon l'analyse restera "
+                    "locale (vos images ne quittent pas votre ordinateur)."
+                ):
+                    backend = "mistral"
+                    model = MODEL_CLOUD
+                    self._append(
+                        "☁️ Image jointe → analyse CLOUD validée : l'image "
+                        f"part en ligne ({model}).\n\n",
+                        "meta",
+                    )
+                else:
+                    self._append(
+                        f"🖥️ Image jointe → analyse LOCALE avec {model} "
+                        "(vos images ne quittent jamais votre ordinateur).\n\n",
+                        "meta",
+                    )
             self.attached_images = []
             self._refresh_images_label()
         else:
@@ -1760,10 +1777,14 @@ class ChatPoc(tk.Tk):
             # ADR-8 (décision Germain 31/12) : le rappel en ligne s'affiche
             # à CHAQUE requête qui part en ligne, y compris quand l'app
             # démarre directement en CLOUD (config persistée) et après un
-            # aller-retour LOCAL/CLOUD. Pas de rappel pour les images :
-            # elles sont forcées en LOCAL juste au-dessus.
+            # aller-retour LOCAL/CLOUD. Pour la vision cloud, la validation
+            # explicite ci-dessus EST le rappel.
             self._append(f"{CLOUD_ONLINE_NOTICE}\n\n", "meta")
-        if images:
+        if images and backend == "mistral":
+            # Vision cloud (S7) : payload multimodal dédié, pas de relais
+            # de traduction (le modèle répond directement en français).
+            messages = None
+        elif images:
             # Modèle vision minuscule (2K de contexte) : pas d'historique,
             # consigne française explicite (retour terrain : moondream
             # répondait en anglais).
@@ -1789,19 +1810,28 @@ class ChatPoc(tk.Tk):
 
         def worker():
             try:
-                reply = chat(
-                    backend=backend,
-                    config=self.config,
-                    model=model,
-                    messages=messages,
-                    # S5 (ADR-10) : température choisie dans les réglages,
-                    # appliquée aux deux backends. None = défaut de l'API.
-                    temperature=self.config.get("temperature"),
-                    # Vision : pas de streaming. La réponse anglaise de
-                    # moondream n'est pas affichée telle quelle, elle
-                    # passe d'abord par le relais de traduction local.
-                    on_chunk=None if images else on_chunk,
-                )
+                if backend == "mistral" and images:
+                    # S7 (décision Germain 31/12) : vision cloud validée
+                    # explicitement. Payload multimodal dédié, pas de
+                    # streaming, pas de relais de traduction.
+                    reply = chat_mistral_vision(
+                        self.config, model, user_text, images,
+                        temperature=self.config.get("temperature"),
+                    )
+                else:
+                    reply = chat(
+                        backend=backend,
+                        config=self.config,
+                        model=model,
+                        messages=messages,
+                        # S5 (ADR-10) : température choisie dans les réglages,
+                        # appliquée aux deux backends. None = défaut de l'API.
+                        temperature=self.config.get("temperature"),
+                        # Vision : pas de streaming. La réponse anglaise de
+                        # moondream n'est pas affichée telle quelle, elle
+                        # passe d'abord par le relais de traduction local.
+                        on_chunk=None if images else on_chunk,
+                    )
             except Exception as exc:
                 # exc est supprime par Python a la fin du bloc except : le
                 # message doit etre evalue ici, pas dans la lambda diferee.
@@ -1815,11 +1845,12 @@ class ChatPoc(tk.Tk):
                     self.after(0, lambda: self._ask_pull_model(model))
                 return
             reply_text = reply.strip()
-            if reply_text and images:
+            if reply_text and images and backend == "ollama":
                 # Relais de traduction local (retour terrain 30/12) :
                 # moondream répond en anglais, le petit modèle de chat
                 # local traduit. En cas d'échec de la traduction on
-                # affiche l'anglais plutôt que rien.
+                # affiche l'anglais plutôt que rien. Vision CLOUD : pas
+                # de relais, la réponse arrive déjà en français (S7).
                 french, trad_error = translate_vision_reply(self.config, reply_text)
                 if french:
                     reply_text = french

@@ -137,6 +137,23 @@ explicite, persisté dans config.json).
   le rechargement modèle à chaque question.
 - Alternative écartée : température par agent seulement (moins visible).
 
+### ADR-11 : vision cloud validée image par image (S7)
+- Décision : l'analyse d'image reste LOCALE par défaut (Ollama, moondream,
+  relais de traduction, E11a inchangé). En mode CLOUD, l'app demande à
+  CHAQUE envoi la validation explicite « votre image va partir en ligne »
+  : valider = analyse par l'API Mistral (`chat_mistral_vision`, format
+  multimodal Chat Completions, image PNG base64 en data URI, pas de
+  streaming, réponse directement en français, pas de relais) ; refuser =
+  analyse locale, comme avant. Aucune image ne part en ligne sans ce clic
+  (décision Germain 31/12 : l'utilisateur maîtrise quand ses données
+  sortent, il valide au moment de l'invite).
+- Justification : cohérent avec le rappel « vos requêtes partent en
+  ligne » de S2 ; le garde-fou strip_images reste en place pour le chat
+  texte (une image ne peut partir QUE via la validation explicite).
+- Alternative écartée : upload systématique en mode CLOUD (rejeté :
+  validation par image exigée), configuration « vision cloud » persistée
+  (écartée : la validation doit rester au moment de l'envoi).
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

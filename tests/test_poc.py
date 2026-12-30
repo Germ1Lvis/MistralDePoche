@@ -1160,3 +1160,29 @@ def test_models_panel_roles_button_persists_not_radios():
     assert "save_config" not in preset_source, (
         "le préréglage conseillé ne sauvegarde pas sans le bouton"
     )
+
+
+# --- V1.2 S7 (décision Germain 31/12) : vision cloud avec validation explicite ---
+
+
+def test_send_vision_cloud_asks_validation():
+    """S7 : en mode CLOUD, une image jointe ne part en ligne QU'après
+    validation explicite (_ask_yesno à chaque envoi) ; refus = analyse
+    locale. Source-scan (conventions du lot 1)."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert "part EN LIGNE" in source or "EN LIGNE" in source, (
+        "l'avertissement doit dire que l'image part en ligne"
+    )
+    assert "MODEL_CLOUD" in source, "vision cloud = modèle vision de l'API"
+    assert "chat_mistral_vision" in source, "backend multimodal dédié"
+    assert "analyse LOCALE avec" in source, "refus = analyse locale"
+
+
+def test_send_vision_translation_relay_only_local():
+    """S7 : le relais de traduction local ne s'applique qu'à la vision
+    LOCALE (moondream répond en anglais) ; la vision cloud répond déjà
+    en français, pas de relais."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert (
+        'if reply_text and images and backend == "ollama":' in source
+    ), "le relais de traduction doit être conditionné au backend local"

@@ -106,6 +106,70 @@ def chat_mistral(
     return "".join(full)
 
 
+def chat_mistral_vision(
+    config: dict,
+    model: str,
+    user_text: str,
+    images_b64: list,
+    temperature: Optional[float] = None,
+    timeout: Timeout = 120.0,
+) -> str:
+    """Analyse d'image via l'API Mistral (S7, décision Germain 31/12).
+
+    L'image ne part en ligne QU'après la validation explicite de
+    l'utilisateur, à chaque envoi (poc._send demande avant d'appeler).
+    Format Chat Completions multimodal : contenu texte + image_url en
+    data URI base64 (les images locales sont des PNG réduits). PAS de
+    streaming : la réponse complète est attendue (comme la vision locale),
+    elle arrive directement en français, sans relais de traduction.
+    """
+    api_key = mistral_api_key(config)
+    if not api_key:
+        raise BackendError(
+            "Clé API Mistral absente : définis la variable d'environnement "
+            f"{config.get('mistral_api_key_env', 'MISTRAL_API_KEY')}"
+        )
+    base_url = config.get("mistral_base_url", "https://api.mistral.ai/v1").rstrip("/")
+    content = [
+        {"type": "text", "text": (user_text or "").strip() or "Décris cette image en détail."}
+    ]
+    for b64 in images_b64:
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/png;base64," + b64},
+            }
+        )
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": content}],
+        "stream": False,
+    }
+    if temperature is not None:
+        payload["temperature"] = temperature
+    try:
+        response = requests.post(
+            f"{base_url}/chat/completions",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json=payload,
+            timeout=timeout,
+        )
+    except requests.RequestException as exc:
+        raise BackendError(f"Connexion impossible vers l'API Mistral : {exc}") from exc
+    if response.status_code != 200:
+        raise BackendError(
+            f"L'API Mistral a répondu {response.status_code} : {response.text[:500]}"
+        )
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise BackendError(f"Réponse illisible de l'API Mistral : {exc}") from exc
+    choices = data.get("choices") or []
+    if not choices:
+        return ""
+    return (choices[0].get("message") or {}).get("content") or ""
+
+
 def chat_ollama(
     config: dict,
     model: str,
