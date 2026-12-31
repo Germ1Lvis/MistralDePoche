@@ -97,8 +97,79 @@ def save_config(config: dict) -> None:
     merged.update(config)
     path = config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    # S4 + retour terrain 31/12 : un fichier caché ne peut pas être
+    # réouvert en "w" sous Windows (CREATE_ALWAYS refuse un fichier
+    # caché) : retirer l'attribut caché avant d'écrire, le reposer après.
+    set_writable(path)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(merged, f, indent=2, ensure_ascii=False)
+    # S4 (V1.3) : config.json ne doit pas encombrer le dossier de l'exe.
+    set_hidden(path)
+
+
+FILE_ATTRIBUTE_HIDDEN = 0x2
+INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
+
+
+def _windows_file_attributes(path) -> int:
+    """Attributs actuels d'un fichier Windows, ou INVALID_FILE_ATTRIBUTES.
+    Prototypes posés explicitement (convention du projet)."""
+    import ctypes
+
+    GetFileAttributesW = ctypes.windll.kernel32.GetFileAttributesW
+    GetFileAttributesW.argtypes = [ctypes.c_wchar_p]
+    GetFileAttributesW.restype = ctypes.c_uint32
+    return GetFileAttributesW(str(path))
+
+
+def set_hidden(path) -> bool:
+    """S4 (V1.3, décision Germain 31/12) : pose l'attribut caché Windows
+    (FILE_ATTRIBUTE_HIDDEN) sur un fichier : config.json et les logs
+    ne doivent pas encombrer le dossier de l'exe dans l'Explorateur.
+    Les attributs existants sont conservés (OR, pas de remplacement :
+    SetFileAttributesW écrase tout le jeu d'attributs). Silencieux hors
+    Windows ou en cas d'échec : cacher est un confort, jamais une cause
+    d'erreur. Prototypes posés explicitement (BOOL = c_int, DWORD = c_uint32)."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        SetFileAttributesW = ctypes.windll.kernel32.SetFileAttributesW
+        SetFileAttributesW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+        SetFileAttributesW.restype = ctypes.c_int
+        attrs = _windows_file_attributes(path)
+        if attrs == INVALID_FILE_ATTRIBUTES:
+            target = FILE_ATTRIBUTE_HIDDEN
+        else:
+            target = attrs | FILE_ATTRIBUTE_HIDDEN
+        return bool(SetFileAttributesW(str(path), target))
+    except Exception:
+        return False
+
+
+def set_writable(path) -> bool:
+    """S4 (V1.3, retour terrain 31/12) : retire l'attribut caché posé par
+    set_hidden. Sous Windows, ouvrir en écriture avec troncature (mode
+    "w" de Python, CREATE_ALWAYS) un fichier CACHÉ échoue avec
+    Permission denied : config.json devenait insauvegardable dès le
+    2e enregistrement (le 1er pose l'attribut caché). Seul l'attribut
+    caché est retiré : un fichier readonly posé volontairement par
+    l'utilisateur doit continuer d'échouer. Silencieux hors Windows."""
+    if os.name != "nt":
+        return False
+    try:
+        attrs = _windows_file_attributes(path)
+        if attrs == INVALID_FILE_ATTRIBUTES or not attrs & FILE_ATTRIBUTE_HIDDEN:
+            return True  # rien à faire (fichier absent : sa création est libre)
+        import ctypes
+
+        SetFileAttributesW = ctypes.windll.kernel32.SetFileAttributesW
+        SetFileAttributesW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+        SetFileAttributesW.restype = ctypes.c_int
+        return bool(SetFileAttributesW(str(path), attrs & ~FILE_ATTRIBUTE_HIDDEN))
+    except Exception:
+        return False
 
 
 def resolve_backend(config: dict) -> str:

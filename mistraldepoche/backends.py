@@ -23,6 +23,18 @@ class BackendError(RuntimeError):
 # deux questions (réponse plus rapide au 2e message). -1 = toujours.
 KEEP_ALIVE_PAYLOADS = {"5m": "5m", "30m": "30m", "always": -1}
 
+# Retour terrain 31/12 (ADR-18) : le délai de lecture des requêtes
+# Ollama était codé à 300 s (5 min). Une question locale avec un
+# contexte pdf (préfill de ~1750 tokens sans AUCUN token émis pendant
+# tout le prétraitement sur une machine modeste) mourait avec
+# « Read timed out (read timeout=300.0) » alors que le modèle allait
+# répondre ; les questions courtes passaient. Le délai passe à 30
+# minutes : l'utilisateur garde le coupe-circuit ↩️ (S5) pour arrêter
+# une génération qui traîne. NB : ce délai HTTP n'a RIEN à voir avec
+# le réglage keep_alive (combien de temps Ollama garde le modèle en
+# RAM), qui lui est bien appliqué dans le payload.
+OLLAMA_TIMEOUT = 1800.0
+
 
 def ollama_keep_alive(config: dict):
     """Valeur keep_alive à envoyer dans le payload Ollama, ou None si le
@@ -44,6 +56,31 @@ def strip_images(messages: list) -> list:
     ]
 
 
+def extract_quota(headers) -> dict:
+    """S3 (V1.3, décision Germain 31/12) : quota restant de l'API Mistral,
+    lu dans les en-têtes x-ratelimit-remaining-* de la réponse.
+
+    L'API n'expose pas d'endpoint dédié au quota : la limite restante
+    voyage dans les en-têtes de CHAQUE réponse (streaming compris).
+    Le suffixe donne la métrique et sa fenêtre, qui varient selon le plan :
+    retour terrain 31/12 = x-ratelimit-remaining-tokens-minute ; d'autres
+    plans ajoutent -second, -month... (doc : « Limits can apply per
+    second, per minute, or per month »). La lecture est donc GÉNÉRIQUE :
+    chaque en-tête x-ratelimit-remaining-<suffixe> lisible devient
+    {'<suffixe>': int} ; absents ou illisibles = clés omises."""
+    quota = {}
+    prefix = "x-ratelimit-remaining-"
+    for name, value in headers.items():
+        key = name.lower()
+        if not key.startswith(prefix):
+            continue
+        try:
+            quota[key[len(prefix):]] = int(value)
+        except (TypeError, ValueError):
+            continue
+    return quota
+
+
 def _post_stream(url: str, headers: dict, payload: dict, timeout: Timeout = None):
     try:
         response = requests.post(url, headers=headers, json=payload, stream=True, timeout=timeout)
@@ -63,8 +100,13 @@ def chat_mistral(
     temperature: Optional[float] = None,
     on_chunk: Optional[Callable[[str], None]] = None,
     timeout: Timeout = 120.0,
+    quota_out: Optional[dict] = None,
 ) -> str:
-    """Discussion avec l'API Mistral (compatible OpenAI, streaming SSE)."""
+    """Discussion avec l'API Mistral (compatible OpenAI, streaming SSE).
+
+    S3 (V1.3) : si quota_out est fourni, il reçoit le quota restant lu
+    dans les en-têtes x-ratelimit-remaining-* de la réponse (les
+    en-têtes arrivent avant le corps en streaming)."""
     api_key = mistral_api_key(config)
     if not api_key:
         raise BackendError(
@@ -82,6 +124,8 @@ def chat_mistral(
         payload=payload,
         timeout=timeout,
     )
+    if quota_out is not None:
+        quota_out.update(extract_quota(response.headers))
 
     full = []
     for line in response.iter_lines(decode_unicode=True):
@@ -113,6 +157,7 @@ def chat_mistral_vision(
     images_b64: list,
     temperature: Optional[float] = None,
     timeout: Timeout = 120.0,
+    quota_out: Optional[dict] = None,
 ) -> str:
     """Analyse d'image via l'API Mistral (S7, décision Germain 31/12).
 
@@ -160,6 +205,8 @@ def chat_mistral_vision(
         raise BackendError(
             f"L'API Mistral a répondu {response.status_code} : {response.text[:500]}"
         )
+    if quota_out is not None:
+        quota_out.update(extract_quota(response.headers))
     try:
         data = response.json()
     except ValueError as exc:
@@ -176,7 +223,7 @@ def chat_ollama(
     messages: list,
     temperature: Optional[float] = None,
     on_chunk: Optional[Callable[[str], None]] = None,
-    timeout: Timeout = 300.0,
+    timeout: Timeout = OLLAMA_TIMEOUT,
 ) -> str:
     """Discussion avec Ollama en local (API /api/chat, streaming NDJSON)."""
     base_url = config.get("ollama_base_url", "http://localhost:11434").rstrip("/")
@@ -218,9 +265,10 @@ def chat(
     messages: list,
     temperature: Optional[float] = None,
     on_chunk: Optional[Callable[[str], None]] = None,
+    quota_out: Optional[dict] = None,
 ) -> str:
     if backend == "mistral":
-        return chat_mistral(config, model, messages, temperature, on_chunk)
+        return chat_mistral(config, model, messages, temperature, on_chunk, quota_out=quota_out)
     if backend == "ollama":
         return chat_ollama(config, model, messages, temperature, on_chunk)
     raise BackendError(f"Backend inconnu : {backend!r}")

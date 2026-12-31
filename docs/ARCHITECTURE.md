@@ -154,6 +154,198 @@ explicite, persisté dans config.json).
   validation par image exigée), configuration « vision cloud » persistée
   (écartée : la validation doit rester au moment de l'envoi).
 
+### ADR-12 : validation inline des envois en ligne (V1.3 S1)
+- Décision : tout élément qui doit partir en ligne (image jointe, texte
+  joint = sélection ou fichier, et demain tout nouveau type de pièce
+  jointe) est validé par un bloc INLINE dans la conversation, au moment
+  de l'envoi : le message attend le clic sur « ☁️ Envoyer en ligne » ou
+  « 🖥️ Rester local », la fenêtre garde la main (aucune popup modale).
+  Un message texte seul part directement avec le rappel habituel. En
+  LOCAL, aucun bloc ne s'affiche. La mécanique est générique :
+  `online_elements_summary(image_names, context_len)` liste les
+  éléments, `_send` n'est plus que saisie + point de validation,
+  `_dispatch_send(user_text, backend)` effectue l'envoi (chemins S7
+  conservés). Un nouvel envoi pendant qu'un bloc attend l'annule
+  (widgets détruits, note dans le fil).
+- Justification : retour terrain Germain 31/12 (« idéalement il faudrait
+  ce blocage pour chaque nouvel élément proposé pour partir en ligne,
+  image ou fichier, intégré à la conversation comme sur Le Chat ») ;
+  chaque nouveau format (docx, pptx...) suit le même chemin sans rien
+  réécrire.
+- Alternative écartée : popup modale (S7, remplacée : cache le fil et
+  l'historique de la décision), case à cocher « toujours autoriser »
+  (écartée : la validation doit rester par envoi).
+
+### ADR-13 : bouton « Mettre à jour les modèles » (V1.3 S2)
+- Décision : le panneau Paramètres propose un bouton « 🔄 Mettre à
+  jour les modèles » qui re-passe chaque modèle installé dans
+  `ollama pull` (la commande de pull sur un modèle déjà installé
+  vérifie et re-télécharge sa dernière version : c'est la commande de
+  mise à jour). Validation explicite avant de commencer (message
+  listant les modèles), puis un thread traite les modèles un par un
+  avec un statut par modèle (« Mise à jour de X (i/N)... »), un
+  bilan final (succès ou échecs nominatifs) et un rafraîchissement de
+  la liste. Les callbacks du thread vérifient que le panneau existe
+  encore (garde QA S3) : fermer le panneau pendant une mise à jour ne
+  fait aucune erreur.
+- Justification : demande Germain (backlog V1.3 validé) : les modèles
+  locaux évoluent, l'utilisateur doit pouvoir les rafraîchir sans
+  commande manuelle ; `ollama pull` est déjà la commande officielle.
+- Alternative écartée : mise à jour automatique au démarrage (écartée :
+  téléchargements lourds sans contrôle de l'utilisateur, contraire à
+  la philosophie « chaque étape demande une validation explicite »).
+
+### ADR-14 : affichage du quota API restant (V1.3 S3)
+- Décision : après chaque réponse CLOUD (chat et vision), la
+  conversation affiche « 📊 Quota API restant : X token(s)/min, ... ».
+  La limite restante est lue dans les en-têtes
+  `x-ratelimit-remaining-<suffixe>` de CHAQUE réponse : l'API Mistral
+  n'expose pas d'endpoint dédié au quota (vérifié dans sa
+  documentation). Le suffixe donne la métrique ET sa fenêtre, qui
+  varient selon le plan (retour terrain 31/12 : réel observé =
+  `x-ratelimit-remaining-tokens-minute` ; la doc mentionne aussi
+  per second / per month). La lecture est donc GÉNÉRIQUE :
+  `extract_quota(headers)` (backends) scanne tous les en-têtes
+  `x-ratelimit-remaining-*` (insensible à la casse) et remplit un
+  dict `{'<suffixe>': int}` passé par le worker (`quota_out`) ;
+  `quota_display(quota)` (poc) sépare métrique et fenêtre pour un
+  affichage lisible (« 499 979 token(s)/min »), suffixe inconnu
+  affiché brut. Le fil affiche la ligne seulement en mode CLOUD ;
+  en-têtes absents (proxy, API privée) = pas de ligne, pas d'erreur.
+- Justification : demande Germain (backlog V1.3 validé) : voir le
+  quota sans ouvrir la console Mistral ; lecture gratuite puisque
+  les en-têtes arrivent déjà avec chaque réponse.
+- Alternative écartée : requête dédiée de sonde (écartée : consomme
+  du quota pour afficher le quota).
+
+### ADR-15 : fichiers de l'appli cachés sous Windows (V1.3 S4)
+- Décision : `config.json`, `MistralDePoche.debug.log` et
+  `MistralDePoche.error.log` portent l'attribut caché Windows
+  (`FILE_ATTRIBUTE_HIDDEN` via `SetFileAttributesW`, prototypes
+  ctypes posés explicitement). Application : à chaque écriture
+  (mémoïsée : un essai par fichier et par session) et au démarrage
+  pour les fichiers créés par une version antérieure (sans en créer
+  de nouveaux). `set_hidden` fait un OR avec les attributs existants
+  (SetFileAttributesW remplace tout le jeu d'attributs) et est
+  silencieux hors Windows ou en cas d'échec : cacher est un confort,
+  jamais une cause d'erreur.
+- Correction retour terrain 31/12 : sous Windows, ouvrir en mode
+  troncature (`"w"`, CREATE_ALWAYS) un fichier CACHÉ échoue avec
+  Errno 13 Permission denied. S4 cachait config.json dès la 1re
+  sauvegarde, rendant toutes les suivantes impossibles. `save_config`
+  appelle donc `set_writable(path)` avant l'écriture, qui retire
+  uniquement l'attribut caché (AND NOT ; un fichier readonly posé
+  volontairement continue d'échouer), puis `set_hidden(path)` le
+  repose après. Les logs écrivent en ajout (`"a"`, OPEN_ALWAYS),
+  insensibles au bug.
+- Justification : demande Germain (backlog V1.3 validé) : le dossier
+  de l'exe reste propre dans l'Explorateur ; les fichiers restent
+  accessibles (Affichage > Éléments masqués).
+- Alternative écartée : déplacer les logs en %APPDATA% (écartée : le
+  principe du lot 1 est que tout vit à côté de l'exe, transportable).
+
+### ADR-16 : un seul échange à la fois (V1.3 S5)
+- Décision (retour terrain 31/12, choix Germain) : pendant qu'une réponse
+  se génère, un nouvel envoi est REFUSÉ par un court message
+  « (non, pas tout de suite : je réfléchis, j'arrive...) » et le message
+  RESTE dans la zone d'invite (il partira au prochain envoi). Le bouton
+  « ↩️ Retirer le dernier échange » devient le coupe-circuit : pendant
+  une génération il incrémente le jeton de génération, retire
+  l'indicateur « Je réfléchis... », sort l'échange en cours de la
+  mémoire du modèle, et la réponse du worker (encore en vol) est jetée.
+  « 🧹 Nouvelle conversation » interrompt pareillement. Hors génération,
+  « ↩ » garde son comportement historique (retirer le dernier échange).
+- Implémentation : `self._busy` (app occupée) + `self._generation`
+  (jeton). `_dispatch_send` pose busy et incrémente le jeton ; le worker
+  capture son jeton et jette sa réponse (`return` silencieux) s'il ne
+  correspond plus ; toute action différée passe par `post(fn)` qui
+  vérifie le jeton À L'EXÉCUTION (un morceau déjà streamé puis annulé
+  n'apparaît pas). La requête HTTP en vol n'est pas tuée (thread Python
+  non interruptible proprement) : elle se termine seule en arrière-plan
+  et son résultat est ignoré. Chaque envoi trace taille du contexte et
+  de l'historique dans le log de débogage (diagnostic des joints perdus).
+- Justification : retour terrain 31/12 : le 2e message envoyé pendant la
+  réflexion partait en parallèle (2 workers, marque « thinking » unique
+  partagée) : la 2e réponse arrivait en premier, la 1re restait figée,
+  et les réponses se mélangeaient dans le fil et l'historique.
+- Alternatives écartées : annuler la requête HTTP en vol (écartée :
+  threads Python non interruptibles proprement, résultat ignoré
+  suffisant) ; garder le parallélisme en corrigeant l'affichage
+  (écartée par Germain : 1re option choisie, plus simple et prévisible).
+- Correction associée (retour terrain 31/12) : un fichier explicite en
+  argument (clic droit Explorateur) qui échoue à la lecture ne replie
+  PLUS silencieusement sur le presse-papiers ; l'erreur s'affiche dans
+  la conversation (le `print` était invisible dans l'exe fenêtré :
+  l'utilisateur croyait discuter son fichier alors que le modèle
+  recevait le presse-papiers, cause possible du « pdf non vu » en cloud).
+
+### ADR-17 : le contexte joint voyage dans le dernier message user
+- Décision (retour terrain 31/12, reproduit et prouvé par test API
+  direct) : le contexte (sélection ou fichier joint) est placé dans le
+  DERNIER message user de la requête, refusionné à CHAQUE envoi tant
+  que le joint est actif (selected_text). L'historique ne stocke que
+  la question nue.
+- Historique du problème : ( 1 ) retour terrain n°7 : un 2e message
+  system séparé est ignoré par l'API → le contexte était perdu ; fix :
+  fusion dans le PREMIER message system. ( 2 ) retour terrain 31/12 :
+  mistral-small-latest IGNORE le contexte long du message system dès
+  que l'historique n'est pas vide. Preuves curl live avec le payload
+  exact de l'app : 6271 car. de pdf dans le system + historique de
+  smalltalk → le modèle répond « partagez le contenu » ; même contexte
+  dans le system à historique vide → il discute le contenu ; contexte
+  déplacé dans le dernier message user → il discute le contenu dans
+  TOUS les cas, y compris après un échange de refus antérieur dans
+  l'historique. C'est exactement le symptôme terrain : pdf « invisible »
+  au 1er démarrage (16 messages d'historique), OK au 2e (historique
+  vide), trace debug « contexte=6271 car. » prouvant que le contenu
+  avait bien été envoyé.
+- Conséquence : coût inchangé (le contexte partait déjà à chaque
+  requête via le system) ; les questions de suite reçoivent aussi le
+  contexte (selected_text persiste jusqu'à 🧹 ou nouveau joint).
+- Alternative écartée : garder la fusion system ET dupliquer dans le
+  dernier message user (écartée : double coût de tokens pour un même
+  résultat).
+
+### ADR-18 : délai d'attente Ollama à 30 minutes
+- Décision (retour terrain 31/12) : le délai de lecture HTTP des
+  requêtes Ollama passe de 300 s (5 min, codé en dur) à 1800 s
+  (30 min, constante `OLLAMA_TIMEOUT` dans backends.py).
+- Contexte : une question locale avec un contexte pdf (préfill de
+  ~1750 tokens sans AUCUN token émis pendant tout le prétraitement sur
+  une machine modeste) mourait avec « Read timed out (read
+  timeout=300.0) » alors que le modèle allait répondre ; les questions
+  courtes passaient. L'utilisateur garde le coupe-circuit ↩️ (S5) pour
+  arrêter une génération qui traîne : attendre n'est jamais un blocage.
+- Clarification (confusion terrain) : ce délai n'est PAS le réglage
+  « Garder le modèle en RAM » (keep_alive : combien de temps Ollama
+  garde le modèle chargé, 5 min / 30 min / toujours), qui est appliqué
+  correctement dans le payload ; les « 300 s » de l'erreur venaient du
+  délai HTTP, pas de keep_alive.
+- Alternative écartée : un réglage utilisateur dédié au délai (écartée :
+  un paramètre de plus à expliquer pour un cas marginal ; 30 min couvre
+  les machines lentes, ↩️ arrête les vrais blocages).
+
+### ADR-19 : Ctrl+Alt+M attache l'image du presse-papiers
+- Décision (retour terrain 31/12) : quand Ctrl+Alt+M ne trouve NI
+  sélection NI texte dans le presse-papiers, l'app tente l'image du
+  presse-papiers (image copiée, capture d'écran, fichier image copié
+  dans l'Explorateur) et la JOINT comme le bouton « Coller une image » :
+  la question part au modèle vision local (moondream), ou en cloud
+  après validation explicite du bloc inline.
+- Contexte : le raccourci ne gérait que le texte ; avec une image dans
+  le presse-papiers il affichait « aucune sélection détectée » et
+  l'image n'atteignait JAMAIS le modèle vision (retour terrain : « le
+  modèle d'analyse d'image n'est pas trigger, juste celui pour le
+  texte, donc il n'y arrive pas »). La capture de texte ne détruit pas
+  une image du presse-papiers (la restauration ne vide que si du texte
+  avait été lu), l'image est donc encore là au moment du repli.
+- Priorité inchangée : le texte capturé gagne toujours, l'image n'est
+  qu'un repli. Une image jointe part avec UN SEUL envoi ; la
+  description de l'analyse reste dans l'historique pour les questions
+  de suite. La vision cloud (mistral-small-latest, testée en direct :
+  l'image est bien traitée, prompt_tokens inclut l'image) reste
+  réservée à la validation explicite du bloc inline.
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

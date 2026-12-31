@@ -30,16 +30,24 @@ def test_build_messages_with_selection_and_history():
     ]
     messages = build_messages("mon texte sélectionné", history, "Q2")
     assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
-    assert "mon texte sélectionné" in messages[0]["content"]
-    assert SYSTEM_PROMPT in messages[0]["content"], (
-        "le contexte doit etre fusionne dans le system principal"
+    assert messages[0]["content"] == SYSTEM_PROMPT, (
+        "le message system reste le prompt seul : le contexte ne doit plus "
+        "y être fusionné (retour terrain 31/12, le petit modèle l'ignore "
+        "dès qu'il y a de l'historique)"
     )
-    assert messages[-1] == {"role": "user", "content": "Q2"}
+    assert "mon texte sélectionné" in messages[-1]["content"], (
+        "le contexte voyage dans le DERNIER message user"
+    )
+    assert messages[-1]["content"].startswith("Q2"), (
+        "la question de l'utilisateur reste en tête du message"
+    )
 
 
 def test_build_messages_single_system_message():
     """Regression (retour terrain n°7) : un 2e message system est ignore par
-    l'API Mistral, le contexte (fichier joint) etait perdu."""
+    l'API Mistral, le contexte (fichier joint) etait perdu. Le contexte
+    voyage maintenant dans le dernier message user (retour terrain 31/12),
+    mais la regle « un seul message system » reste vraie."""
     history = [
         {"role": "user", "content": "Q1"},
         {"role": "assistant", "content": "R1"},
@@ -48,8 +56,34 @@ def test_build_messages_single_system_message():
     assert [m["role"] for m in messages].count("system") == 1, (
         "un seul message system doit etre envoye"
     )
-    assert "CONTENU DU FICHIER JOINT" in messages[0]["content"], (
+    assert "CONTENU DU FICHIER JOINT" in messages[-1]["content"], (
         "le modele doit voir le contenu du fichier joint"
+    )
+
+
+def test_build_messages_context_rides_last_user_message():
+    """Retour terrain 31/12 (pdf « invisible » en cloud, reproduit au
+    1er demarrage puis OK au 2e) : mistral-small-latest IGNORE le contexte
+    long fusionne dans le message system des que l'historique n'est pas
+    vide. Preuve par test API direct : refus « je ne peux pas analyser un
+    fichier sans son contenu » avec 6271 car. dans le system et de
+    l'historique ; meme contexte place dans le dernier message user :
+    le modele discute le contenu, meme apres un refus antérieur dans
+    l'historique. Le contexte voyage donc dans le dernier message user."""
+    history = [
+        {"role": "user", "content": "Voici le contenu de ce fichier. Peux-tu m'en discuter ?"},
+        {"role": "assistant", "content": "Je ne peux pas analyser un fichier sans son contenu."},
+    ]
+    messages = build_messages("CONTENU DU FICHIER JOINT", history, "Et maintenant ?")
+    assert "CONTENU DU FICHIER JOINT" in messages[-1]["content"], (
+        "le contexte doit être dans le DERNIER message user"
+    )
+    assert "CONTENU DU FICHIER JOINT" not in messages[0]["content"], (
+        "le contexte ne doit plus être enterré dans le system : le petit "
+        "modèle l'ignore dès qu'il y a de l'historique"
+    )
+    assert messages[-1]["content"].startswith("Et maintenant ?"), (
+        "la question de l'utilisateur reste en tête du message"
     )
 
 
@@ -378,12 +412,16 @@ def test_new_conversation_clears_everything():
             self.ctx_frame = FakeFrame()
             self.entry = FakeEntry()
             self.images_label = FakeLabel()
+            self.inline_cancelled = False
 
         def _refresh_images_label(self):
             self.images_label.configure(text=f"{len(self.attached_images)} image(s)")
 
         def _append(self, text, tag=None):
             appended.append((text, tag))
+
+        def _cancel_inline_validation(self):
+            self.inline_cancelled = True
 
     app = FakeApp()
     poc.ChatPoc._new_conversation(app)
@@ -395,6 +433,9 @@ def test_new_conversation_clears_everything():
     assert ("1.0", "end") in app.conversation.deleted, "l'affichage doit etre vide"
     assert app.entry.focused, "le curseur doit revenir a la saisie"
     assert any(tag == "meta" for _, tag in appended), "un message meta doit confirmer le flush"
+    assert app.inline_cancelled, (
+        "un bloc de validation inline en attente doit etre annule par le nettoyage"
+    )
 
 
 def test_forget_last_removes_last_exchange():
@@ -593,7 +634,7 @@ def test_empty_reply_notice_variants():
 def test_send_handles_empty_reply():
     """Source-scan : le worker de _send doit brancher empty_reply_notice
     quand la reponse est vide (comportement GUI non testable hors Windows)."""
-    source = inspect.getsource(poc.ChatPoc._send)
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert "empty_reply_notice" in source, (
         "une reponse vide doit declencher un message visible a l'utilisateur"
     )
@@ -735,7 +776,7 @@ def test_translate_vision_reply_reports_errors(monkeypatch):
 def test_send_vision_relay_and_no_streaming():
     """Source-scan : la vision ne streame pas (la reponse anglaise n'est
     pas affichee telle quelle) et passe par le relais de traduction."""
-    source = inspect.getsource(poc.ChatPoc._send)
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert "translate_vision_reply" in source, (
         "la reponse vision doit etre traduite par le relais local"
     )
@@ -764,6 +805,137 @@ def test_on_hotkey_traces_attempts():
     assert "_debug_trace" in source, "chaque tentative doit etre tracee"
     assert "_debug_log_path()" in source, (
         "le message d'echec doit pointer vers le log de debogage"
+    )
+
+
+def test_on_hotkey_attaches_clipboard_image_when_no_text(monkeypatch):
+    """Retour terrain 31/12 (ADR-19) : Ctrl+Alt+M avec une image dans le
+    presse-papiers (copiee, capture d'ecran, fichier image copie dans
+    l'Explorateur) affichait « aucune selection detectee » : l'image
+    n'atteignait JAMAIS le modele vision, seul le modele texte
+    repondait (« il n'y arrive pas »). Le raccourci doit joindre
+    l'image comme le bouton Coller une image."""
+    monkeypatch.setattr(poc, "get_selected_text", lambda: "")
+    monkeypatch.setattr(poc, "clipboard_text", lambda: "")
+    monkeypatch.setattr(
+        poc, "clipboard_image_b64", lambda max_side=1024: ("abc123", "")
+    )
+    attached = []
+    inserted = []
+    messages = []
+
+    class FakeEntry:
+        def get(self, start, end):
+            return "\n"
+
+        def insert(self, index, text):
+            inserted.append(text)
+
+    class FakeApp:
+        entry = FakeEntry()
+
+        def _attach_image(self, name, b64):
+            attached.append((name, b64))
+
+        def _append(self, text, tag=None):
+            messages.append(text)
+
+        def deiconify(self):
+            pass
+
+        def lift(self):
+            pass
+
+        def attributes(self, *args):
+            pass
+
+        def focus_force(self):
+            pass
+
+    poc.ChatPoc.on_hotkey(FakeApp())
+    assert ("presse-papiers", "abc123") in attached, (
+        "l'image du presse-papiers doit etre jointe"
+    )
+    assert inserted and "image" in inserted[0].lower(), (
+        "une question par defaut doit etre prete dans l'invite"
+    )
+    assert not messages, "aucun message d'echec quand une image est jointe"
+
+
+def test_on_hotkey_text_wins_over_clipboard_image(monkeypatch):
+    """Le texte reste LA priorite du raccourci : une image dans le
+    presse-papiers ne doit pas perturber la capture de texte."""
+    monkeypatch.setattr(poc, "get_selected_text", lambda: "texte sélectionné")
+    monkeypatch.setattr(
+        poc, "clipboard_image_b64", lambda max_side=1024: ("abc", "")
+    )
+    attached = []
+
+    class FakeFrame:
+        def pack(self, **kwargs):
+            pass
+
+    class FakeEntry:
+        def get(self, start, end):
+            return "question déjà tapée"
+
+        def insert(self, index, text):
+            pass
+
+    class FakeApp:
+        entry = FakeEntry()
+        ctx_frame = FakeFrame()
+        selected_text = ""
+
+        def _set_context(self, text):
+            pass
+
+        def _attach_image(self, name, b64):
+            attached.append((name, b64))
+
+        def _append(self, text, tag=None):
+            pass
+
+        def deiconify(self):
+            pass
+
+        def lift(self):
+            pass
+
+        def attributes(self, *args):
+            pass
+
+        def focus_force(self):
+            pass
+
+    app = FakeApp()
+    poc.ChatPoc.on_hotkey(app)
+    assert app.selected_text == "texte sélectionné", "le texte capturé gagne"
+    assert attached == [], "pas d'image jointe quand du texte est capturé"
+
+
+def test_on_hotkey_no_text_no_image_keeps_actionnable_message(monkeypatch):
+    """Ni texte ni image : le message expliquant le geste attendu reste
+    affiche (et mentionne desormais le repli image)."""
+    monkeypatch.setattr(poc, "get_selected_text", lambda: "")
+    monkeypatch.setattr(poc, "clipboard_text", lambda: "")
+    monkeypatch.setattr(
+        poc,
+        "clipboard_image_b64",
+        lambda max_side=1024: ("", "aucune image dans le presse-papiers"),
+    )
+    messages = []
+
+    class FakeApp:
+        def _append(self, text, tag=None):
+            messages.append(text)
+
+    poc.ChatPoc.on_hotkey(FakeApp())
+    assert messages and "aucune sélection détectée" in messages[0], (
+        "le message actionnable doit rester affiche"
+    )
+    assert "IMAGE" in messages[0], (
+        "le message doit mentionner le repli image du presse-papiers"
     )
 
 
@@ -861,7 +1033,7 @@ def test_backend_badge_local_and_cloud():
 def test_send_shows_backend_badge_before_reply():
     """ADR-8 : le badge doit etre insere dans _send AVANT la reponse,
     pour chaque message (source-scan, comme les conventions du lot 1)."""
-    source = inspect.getsource(poc.ChatPoc._send)
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert "backend_badge" in source, (
         "chaque requete doit afficher la ligne meta LOCAL/CLOUD"
     )
@@ -889,7 +1061,7 @@ def test_send_shows_online_notice_every_cloud_message():
     """ADR-8 (décision Germain 31/12) : le rappel « vos requêtes partent
     en ligne » s'affiche à CHAQUE requête CLOUD, y compris au démarrage
     direct en CLOUD (source-scan, conventions du lot 1)."""
-    source = inspect.getsource(poc.ChatPoc._send)
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert 'backend == "mistral"' in source and "CLOUD_ONLINE_NOTICE" in source, (
         "_send doit afficher le rappel en ligne a chaque envoi CLOUD"
     )
@@ -1060,7 +1232,7 @@ def test_build_messages_uses_custom_system_prompt():
 def test_send_applies_response_settings():
     """S5 : _send doit passer le prompt effectif à build_messages et la
     température configurée à chat (source-scan, conventions du lot 1)."""
-    send_source = inspect.getsource(poc.ChatPoc._send)
+    send_source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert "effective_system_prompt" in send_source, "prompt actif envoyé au modèle"
     assert "temperature" in send_source, "température des réglages appliquée"
 
@@ -1166,23 +1338,20 @@ def test_models_panel_roles_button_persists_not_radios():
 
 
 def test_send_vision_cloud_asks_validation():
-    """S7 : en mode CLOUD, une image jointe ne part en ligne QU'après
-    validation explicite (_ask_yesno à chaque envoi) ; refus = analyse
-    locale. Source-scan (conventions du lot 1)."""
-    source = inspect.getsource(poc.ChatPoc._send)
-    assert "part EN LIGNE" in source or "EN LIGNE" in source, (
-        "l'avertissement doit dire que l'image part en ligne"
-    )
-    assert "MODEL_CLOUD" in source, "vision cloud = modèle vision de l'API"
-    assert "chat_mistral_vision" in source, "backend multimodal dédié"
-    assert "analyse LOCALE avec" in source, "refus = analyse locale"
+    """S7 repris par S1 : en mode CLOUD, une image jointe ne part en ligne
+    QU'après validation ; S1 remplace la popup par un bloc INLINE. La
+    vision cloud reste branchée sur chat_mistral_vision (source-scan)."""
+    dispatch_source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert "MODEL_CLOUD" in dispatch_source, "vision cloud = modèle vision de l'API"
+    assert "chat_mistral_vision" in dispatch_source, "backend multimodal dédié"
+    assert "analyse LOCALE avec" in dispatch_source, "Rester local = analyse locale"
 
 
 def test_send_vision_translation_relay_only_local():
     """S7 : le relais de traduction local ne s'applique qu'à la vision
     LOCALE (moondream répond en anglais) ; la vision cloud répond déjà
     en français, pas de relais."""
-    source = inspect.getsource(poc.ChatPoc._send)
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert (
         'if reply_text and images and backend == "ollama":' in source
     ), "le relais de traduction doit être conditionné au backend local"
@@ -1191,7 +1360,7 @@ def test_send_vision_translation_relay_only_local():
 def test_empty_reply_notice_cloud_vision_is_generic():
     """QA S7 : réponse vide en vision CLOUD = message générique (le
     message image parle du « modèle vision local », faux en cloud)."""
-    source = inspect.getsource(poc.ChatPoc._send)
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert 'empty_reply_notice(bool(images) and backend == "ollama")' in source
 
 
@@ -1222,3 +1391,345 @@ def test_attach_image_message_is_mode_aware():
         "en mode CLOUD le message annonce la validation explicite"
     )
     assert 'self.backend != "ollama"' in source, "le message suit le mode actif"
+
+
+# --- V1.3 S1 (décision Germain 31/12) : validation inline dans la conversation ---
+
+
+def test_online_elements_summary_lists_each_element():
+    """S1 : la fonction pure liste les éléments qui partent en ligne :
+    images (par nom) et texte joint (sélection ou fichier, avec sa
+    taille). Liste vide = message texte seul, pas de bloc."""
+    assert poc.online_elements_summary([], 0) == [], "rien à valider"
+    lines = poc.online_elements_summary(["capture.png", "photo.jpg"], 1200)
+    assert lines[0] == "🖼️ image(s) jointe(s) : capture.png, photo.jpg"
+    assert "1200 caractères" in lines[1]
+    assert "sélection ou fichier" in lines[1], (
+        "le texte joint est décrit sans distinction sélection/fichier"
+    )
+
+
+def test_send_uses_inline_validation_for_online_elements():
+    """S1 : en mode CLOUD, un message AVEC éléments joints (image,
+    sélection, fichier) passe par le bloc inline, PAS par une popup :
+    _send ne contient plus de ask_yesno."""
+    send_source = inspect.getsource(poc.ChatPoc._send)
+    assert "online_elements_summary" in send_source, (
+        "_send calcule les éléments qui vont partir en ligne"
+    )
+    assert "_show_inline_validation" in send_source, "bloc inline en cas d'élément"
+    assert "_dispatch_send" in send_source, "l'envoi réel est séparé"
+    assert "_ask_yesno" not in send_source, (
+        "S1 : plus de popup modale pour la validation d'envoi"
+    )
+
+
+def test_inline_block_has_two_buttons_in_the_flow():
+    """S1 : le bloc inline vit DANS la conversation (window_create), avec
+    les deux boutons Envoyer en ligne / Rester local, et la résolution
+    déclenche l'envoi réel."""
+    source = inspect.getsource(poc.ChatPoc._show_inline_validation)
+    assert "window_create" in source, "boutons intégrés au fil de la conversation"
+    assert "Envoyer en ligne" in source and "Rester local" in source
+    assert "partir EN LIGNE" in source, "l'alerte dit ce qui part"
+    resolve = inspect.getsource(poc.ChatPoc._resolve_inline_validation)
+    assert 'self._resolve_inline_validation(user_text, "mistral")' in source, (
+        "Envoyer en ligne → résolution cloud"
+    )
+    assert 'self._resolve_inline_validation(user_text, "ollama")' in source, (
+        "Rester local → résolution locale"
+    )
+    assert "self._dispatch_send(user_text, backend)" in resolve, (
+        "la résolution déclenche l'envoi réel avec le backend choisi"
+    )
+
+
+def test_send_plain_text_cloud_has_no_block():
+    """S1 : un message texte SANS élément joint part directement en
+    CLOUD (rappel habituel, pas de bloc inline)."""
+    send_source = inspect.getsource(poc.ChatPoc._send)
+    assert 'if self.backend == "mistral" and elements:' in send_source, (
+        "le bloc n'apparaît que si des éléments doivent partir en ligne"
+    )
+
+
+def test_cancel_inline_validation_on_new_send():
+    """S1 : un nouvel envoi pendant qu'un bloc attend annule l'ancien
+    bloc (les widgets sont détruits, l'annulation est notée)."""
+    send_source = inspect.getsource(poc.ChatPoc._send)
+    assert "_cancel_inline_validation()" in send_source
+    cancel = inspect.getsource(poc.ChatPoc._cancel_inline_validation)
+    assert "bar.destroy()" in cancel, "le bloc ne reste pas cliquable"
+
+
+def test_new_conversation_cancels_pending_inline_validation():
+    """QA S1 : « Nouvelle conversation » annule un bloc inline en attente
+    (sinon le prochain envoi affichait une note d'annulation fantôme
+    alors que le nettoyage avait déjà détruit le bloc)."""
+    source = inspect.getsource(poc.ChatPoc._new_conversation)
+    assert "_cancel_inline_validation()" in source, (
+        "le nettoyage doit passer par l'annulation officielle du bloc"
+    )
+
+
+# --- V1.3 S2 (décision Germain 31/12) : bouton Mettre à jour les modèles ---
+
+def test_update_models_confirm_lists_installed_models():
+    """S2 : le message de confirmation liste les modèles installés et
+    annonce le re-téléchargement ; liste vide = rien à demander."""
+    assert poc.update_models_confirm([]) == "", "rien à mettre à jour"
+    message = poc.update_models_confirm(["gemma3:1b", "moondream:1.8b"])
+    assert "2 modèle(s)" in message, "le compte des modèles est annoncé"
+    assert "gemma3:1b" in message and "moondream:1.8b" in message, (
+        "chaque modèle installé est listé"
+    )
+    assert "ollama pull" in message, "la commande de mise à jour est citée"
+
+
+def test_update_button_repulls_each_installed_model():
+    """S2 : le bouton Mettre à jour les modèles re-pull CHAQUE modèle
+    installé (ollama pull = mise à jour), après validation explicite."""
+    panel_source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "🔄 Mettre à jour les modèles" in panel_source, "le bouton existe"
+    assert "update_all_models" in panel_source, "l'action est branchée"
+    assert 'names = [m["name"] for m in state["models"]]' in panel_source, (
+        "la mise à jour porte sur les modèles installés affichés"
+    )
+    assert "ollama_setup.pull_model(name)" in panel_source, (
+        "chaque modèle passe par ollama pull (commande de mise à jour)"
+    )
+
+
+def test_update_worker_guards_panel_and_reports_failures():
+    """S2 : le thread de mise à jour vérifie que le panneau existe encore
+    à chaque étape (fermeture pendant un pull) et rapporte les échecs."""
+    panel_source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "def set_status" in panel_source and "winfo_exists" in panel_source, (
+        "les callbacks du thread vérifient le panneau"
+    )
+    assert "failed.append(name)" in panel_source, "les échecs sont collectés"
+    assert "Échec de la mise à jour" in panel_source, "les échecs sont affichés"
+    assert "refresh_models(final_status=final_status)" in panel_source, (
+        "la liste est rafraîchie à la fin ET le bilan survit au refresh "
+        "(retour terrain V1.3 : le comptage ne doit pas l'écraser)"
+    )
+
+
+def test_cloud_reply_displays_remaining_quota():
+    """S3 : après chaque réponse CLOUD, la conversation affiche la ligne
+    « Quota API restant » (requêtes et/ou tokens), lue dans les en-têtes
+    x-ratelimit-remaining-* ; jamais en LOCAL."""
+    dispatch_source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert 'if backend == "mistral" and quota:' in dispatch_source, (
+        "la ligne n'apparaît qu'en CLOUD, et seulement si l'API a répondu"
+    )
+    assert "quota_display(quota)" in dispatch_source, (
+        "le quota est formaté par la fonction pure quota_display"
+    )
+    assert "quota_out=quota" in dispatch_source, (
+        "les deux chemins cloud (chat et vision) remplissent le quota"
+    )
+
+
+def test_quota_display_formats_windows_and_metrics():
+    """S3 (retour terrain 31/12) : extract_quota renvoie des suffixes
+    variables selon le plan ('tokens-minute' observé en réel).
+    quota_display sépare métrique et fenêtre et formate lisiblement :
+    « 499 979 token(s)/min ». Suffixe inconnu = affiché brut, jamais
+    d'erreur ; dict vide = ligne vide."""
+    assert poc.quota_display({"tokens-minute": 499979}) == (
+        "📊 Quota API restant : 499 979 token(s)/min"
+    )
+    assert poc.quota_display({
+        "tokens-second": 12000, "requests-minute": 45,
+    }) == "📊 Quota API restant : 12 000 token(s)/s, 45 requête(s)/min"
+    assert poc.quota_display({"tokens-month": 1000000}) == (
+        "📊 Quota API restant : 1 000 000 token(s)/mois"
+    )
+    assert poc.quota_display({}) == "", "pas de quota = pas de ligne"
+    unknown = poc.quota_display({"ocr-pages-minute": 99})
+    assert "99" in unknown and "ocr-pages" in unknown, (
+        "suffixe inconnu = affiché brut plutôt que perdu"
+    )
+
+
+def test_app_files_are_hidden_after_writes():
+    """S4 : debug.log et error.log deviennent cachés à chaque écriture
+    (mémoïsé), config.json au démarrage s'il existait déjà."""
+    import inspect
+
+    trace_source = inspect.getsource(poc._debug_trace)
+    assert "_ensure_hidden(path)" in trace_source, "debug.log caché à l'écriture"
+    log_source = inspect.getsource(poc.log_exception)
+    assert "_ensure_hidden(path)" in log_source, "error.log caché à l'écriture"
+    ensure_source = inspect.getsource(poc._ensure_hidden)
+    assert "_hidden_files" in ensure_source, "mémoïsation : un essai par session"
+    assert "set_hidden(path)" in ensure_source, "délègue à config.set_hidden"
+
+
+def test_startup_hides_preexisting_files():
+    """S4 : au démarrage, les fichiers créés par une version antérieure
+    (config.json, debug.log) deviennent cachés, SANS en créer de nouveaux."""
+    import inspect
+
+    main_source = inspect.getsource(poc.main)
+    assert "config_path()" in main_source and "_debug_log_path()" in main_source
+    assert "_ensure_hidden(startup_path)" in main_source
+    assert "is_file()" in main_source, "aucun fichier n'est créé au démarrage"
+    assert "_error_log_path()" not in main_source, (
+        "error.log n'est pas créé au démarrage : caché à sa première écriture"
+    )
+
+
+def test_update_all_models_blocks_double_click():
+    """QA S2 : un double-clic ne lance pas deux mises à jour parallèles
+    (drapeau state['updating'], réarmé à la fin de la mise à jour)."""
+    panel_source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert 'state["updating"]' in panel_source, "le drapeau de mise à jour existe"
+    assert '"Mise à jour déjà en cours..."' in panel_source, (
+        "un clic pendant la mise à jour est refusé avec un message"
+    )
+    assert 'state["updating"] = False' in panel_source, "le drapeau est réarmé à la fin"
+
+
+# --- V1.3 S5 (décision Germain 31/12) : un seul échange à la fois ---
+
+def test_send_refused_while_generating():
+    """S5 : un nouvel envoi pendant qu'une réponse se génère est REFUSÉ
+    (retour terrain 31/12 : le 2e message partait en parallèle, s'intégrait
+    à la réponse en cours et laissait des échanges croisés). Le message
+    reste dans la zone d'invite (garde AVANT entry.delete) avec un court
+    message d'attente."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    guard = source.index('if getattr(self, "_busy", False):')
+    assert guard < source.index('self.entry.delete("1.0", "end")'), (
+        "le refus arrive avant la vidange de la zone d'invite : "
+        "le message doit rester prêt à partir"
+    )
+    assert "pas tout de suite" in source, "court message d'attente affiché"
+    assert "zone d'invite" in source, (
+        "le message dit explicitement que le texte reste dans l'invite"
+    )
+
+
+def test_inline_validation_click_refused_while_generating():
+    """S5 : le clic sur « Envoyer en ligne » pendant une génération est
+    refusé SANS détruire le bloc : il reste cliquable au tour suivant."""
+    source = inspect.getsource(poc.ChatPoc._resolve_inline_validation)
+    guard = source.index('if getattr(self, "_busy", False):')
+    assert guard < source.index("self._cancel_inline_validation()"), (
+        "le refus arrive avant l'annulation du bloc inline"
+    )
+
+
+def test_dispatch_send_tokens_generations():
+    """S5 : _dispatch_send pose _busy et un jeton de génération ; le worker
+    dont le jeton ne correspond plus jette sa réponse (interruption ↩️ ou
+    🧹). Toutes les actions différées passent par post(), qui vérifie le
+    jeton à l'exécution : rien d'une génération interrompue ne s'affiche
+    ni n'entre dans l'historique."""
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert "self._busy = True" in source, "la génération marque l'app occupée"
+    assert "self._generation += 1" in source, "chaque envoi a son jeton"
+    assert source.count("generation != self._generation") >= 3, (
+        "le worker vérifie son jeton avant d'afficher quoi que ce soit "
+        "(erreur, réponse, après traduction locale)"
+    )
+    assert "def post(fn):" in source, (
+        "les actions différées passent par post(), muettes si interrompues"
+    )
+    assert "release_busy" in source, "_busy est relâché à la fin normale"
+
+
+def test_forget_last_interrupts_ongoing_generation():
+    """S5 : pendant une réflexion, « ↩️ Retirer le dernier échange » est le
+    coupe-circuit choisi par Germain : le jeton est incrémenté (la réponse
+    du worker sera jetée), l'indicateur « Je réfléchis... » est retiré et
+    l'échange en cours sort de la mémoire du modèle."""
+    source = inspect.getsource(poc.ChatPoc._forget_last)
+    assert source.index('if getattr(self, "_busy", False):') < source.index(
+        "self._generation += 1"
+    ), "la branche coupe-circuit existe et agit sur le jeton"
+    assert "self._busy = False" in source, "l'app redevient disponible"
+    assert "self._clear_thinking()" in source, (
+        "l'indicateur de réflexion est retiré immédiatement"
+    )
+    assert "Réflexion arrêtée" in source, "message explicite d'interruption"
+
+
+def test_new_conversation_interrupts_ongoing_generation():
+    """S5 : 🧹 Nouvelle conversation pendant une génération l'interrompt :
+    sans ça, la réponse du worker aurait pollué l'affichage nettoyé et le
+    nouvel historique vide."""
+    source = inspect.getsource(poc.ChatPoc._new_conversation)
+    assert 'if getattr(self, "_busy", False):' in source, (
+        "la nouvelle conversation vérifie qu'une génération tourne"
+    )
+    assert source.index("self._generation += 1") < source.index(
+        "self.history.clear()"
+    ), "le jeton est invalidé avant le nettoyage de l'historique"
+
+
+def test_busy_and_generation_initialized():
+    """S5 : l'état est posé dans __init__ : getattr(self, '_busy', False)
+    ne doit jamais tomber sur un attribut absent."""
+    source = inspect.getsource(poc.ChatPoc.__init__)
+    assert "self._busy = False" in source, "l'app démarre disponible"
+    assert "self._generation = 0" in source, "jeton initialisé"
+
+
+def test_dispatch_send_traces_context_size():
+    """Retour terrain 31/12 (pdf non vu par le modèle) : chaque envoi trace
+    la taille du contexte et de l'historique dans le log de débogage :
+    le jour où un joint ne part pas, le log dit immédiatement
+    « contexte=0 car. »."""
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert "_debug_trace(" in source, "chaque envoi est traçé"
+    assert "contexte=" in source and "historique=" in source, (
+        "la trace donne les tailles qui discriminent un contexte perdu"
+    )
+
+
+def test_explicit_file_never_falls_back_to_clipboard():
+    """Retour terrain 31/12 (pdf « invisible » en cloud) : un fichier donné
+    en argument (clic droit Explorateur) qui échoue à la lecture ne doit
+    PAS replier silencieusement sur le presse-papiers : l'utilisateur
+    croyait discuter son fichier alors que le modèle recevait le contenu
+    du presse-papiers. L'erreur doit être affichée DANS l'app (le print
+    est invisible dans l'exe fenêtré)."""
+    source = inspect.getsource(poc.main)
+    assert 'elif args.file:' in source, (
+        "un fichier explicite est une branche à part, sans repli"
+    )
+    assert "get_selected_text() or clipboard_text()" not in source.split(
+        'elif args.file:'
+    )[1].split("elif args.no_capture")[0], (
+        "la branche fichier ne fait aucun repli presse-papiers"
+    )
+    assert 'app._append(f"\\n⚠️ Fichier non lu : {file_error}\\n\\n", "error")' in source, (
+        "l'erreur de lecture est affichée dans la conversation"
+    )
+
+
+# --- Retour terrain 31/12 (2e session) : repli hook mort en 64 bits ---
+
+def test_hook_fallback_sets_explicit_argtypes():
+    """Log debug 13:10:48 : « RegisterHotKey (erreur 1409) puis hook :
+    argument 3: OverflowError: int too long to convert ». Sans argtypes
+    sur SetWindowsHookExW, le hmod 64 bits (argument 3) passait par la
+    conversion int 32 bits par défaut : dès que GetModuleHandleW renvoie
+    une adresse haute, OverflowError et le repli hook était MORT (2e
+    instance sans aucun raccourci, actif=False). Les prototypes doivent
+    être posés explicitement (convention du projet)."""
+    source = inspect.getsource(poc.start_global_hotkey)
+    assert "SetWindowsHookExW.argtypes" in source, (
+        "les types d'arguments du hook sont posés explicitement"
+    )
+    args = source.split("SetWindowsHookExW.argtypes = [")[1].split("]")[0]
+    assert "ctypes.c_void_p" in args, (
+        "hmod (HMODULE, adresse 64 bits) et lpfn passent en c_void_p : "
+        "c'est le débordement de hmod qui tuait le repli"
+    )
+    assert args.index("c_void_p") < args.rindex("c_uint32"), (
+        "dwThreadId reste un DWORD 32 bits en dernier"
+    )

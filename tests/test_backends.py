@@ -147,6 +147,24 @@ def test_chat_ollama_payload_contains_keep_alive(monkeypatch):
     assert captured["payload"]["keep_alive"] == "30m"
 
 
+# --- V1.3 retour terrain 31/12 (ADR-18) : délai local 30 minutes ---
+
+
+def test_chat_ollama_timeout_default_is_30_minutes():
+    """Retour terrain 31/12 : read timeout=300 s (5 min, codé en dur)
+    coupait les réponses Ollama lentes (question avec un contexte pdf :
+    aucun token émis pendant tout le préfill) avec « Read timed out
+    (read timeout=300.0) », alors que les questions courtes passaient.
+    Le délai de lecture local passe à 30 minutes ; le réglage keep_alive
+    (rétention du modèle en RAM) est un autre paramètre, appliqué lui
+    correctement, il ne contrôle pas ce délai."""
+    import inspect
+
+    default = inspect.signature(backends.chat_ollama).parameters["timeout"].default
+    assert default == 1800.0, "le délai de lecture local doit être 30 minutes"
+    assert backends.OLLAMA_TIMEOUT == 1800.0
+
+
 # --- V1.2 S7 (décision Germain 31/12) : vision cloud validée explicitement ---
 
 
@@ -213,3 +231,95 @@ def test_chat_mistral_vision_http_error(monkeypatch):
             config.DEFAULT_CONFIG, "mistral-small-latest", "?", ["QUJD"]
         )
     assert "401" in str(excinfo.value)
+
+
+# --- V1.3 S3 (décision Germain 31/12) : quota API depuis les en-têtes ---
+
+def test_extract_quota_reads_ratelimit_headers():
+    """S3 (retour terrain 31/12) : le quota se lit dans TOUS les en-têtes
+    x-ratelimit-remaining-<suffixe>. Le suffixe (métrique + fenêtre)
+    varie selon le plan : observé en réel = « tokens-minute » ; la doc
+    mentionne aussi per second / per month. La lecture est générique :
+    chaque en-tête lisible devient {'<suffixe>': int} ; illisible =
+    clé omise, jamais d'erreur."""
+    headers = {
+        "x-ratelimit-remaining-tokens-minute": "499979",
+        "x-ratelimit-remaining-requests-minute": "41",
+    }
+    assert backends.extract_quota(headers) == {
+        "tokens-minute": 499979, "requests-minute": 41,
+    }, "clé = suffixe complet de l'en-tête"
+    assert backends.extract_quota({}) == {}, "pas d'en-têtes = dict vide"
+    assert backends.extract_quota(
+        {"x-ratelimit-remaining-tokens-minute": "abc"}
+    ) == {}, "valeur illisible = clé omise"
+    partial = backends.extract_quota(
+        {"x-ratelimit-remaining-tokens-minute": "7"}
+    )
+    assert partial == {"tokens-minute": 7}, "un seul en-tête présent suffit"
+    # En-têtes liés au quota mais sans « remaining » : ignorés
+    assert backends.extract_quota({
+        "x-ratelimit-limit-tokens-minute": "500000",
+        "x-ratelimit-tokens-query-cost": "21",
+        "content-type": "application/json",
+    }) == {}, "seuls les en-têtes remaining-* sont lus"
+
+
+def test_chat_mistral_fills_quota_out(monkeypatch):
+    """S3 : chat_mistral remplit quota_out depuis les en-têtes de la
+    réponse (les en-têtes arrivent avant le corps en streaming)."""
+    chunks = [
+        'data: ' + json.dumps({"choices": [{"delta": {"content": "Ok"}}]}),
+        "data: ",
+    ]
+
+    def fake_post(url, headers, json, stream, timeout):
+        response = FakeResponse(chunks)
+        response.headers = {
+            "x-ratelimit-remaining-requests-minute": "12",
+            "x-ratelimit-remaining-tokens-minute": "98765",
+        }
+        return response
+
+    monkeypatch.setattr(backends.requests, "post", fake_post)
+    monkeypatch.setenv("MISTRAL_API_KEY", "k")
+    quota = {}
+    result = backends.chat_mistral(
+        config.DEFAULT_CONFIG, "m", [{"role": "user", "content": "q"}],
+        quota_out=quota,
+    )
+    assert result == "Ok"
+    assert quota == {"requests-minute": 12, "tokens-minute": 98765}
+
+
+def test_chat_mistral_vision_fills_quota_out(monkeypatch):
+    """S3 : la vision cloud remplit aussi quota_out (chemin non streamé)."""
+
+    def fake_post(url, headers, json, timeout):
+        response = FakeJsonResponse({"choices": [{"message": {"content": "Un chat."}}]})
+        response.headers = {"x-ratelimit-remaining-tokens-minute": "555"}
+        return response
+
+    monkeypatch.setattr(backends.requests, "post", fake_post)
+    monkeypatch.setenv("MISTRAL_API_KEY", "k")
+    quota = {}
+    result = backends.chat_mistral_vision(
+        config.DEFAULT_CONFIG, "mistral-small-latest", "Décris.", ["QUJD"],
+        quota_out=quota,
+    )
+    assert result == "Un chat."
+    assert quota == {"tokens-minute": 555}
+
+
+def test_chat_dispatcher_passes_quota_to_mistral_only():
+    """S3 : le dispatcher chat() transmet quota_out au backend cloud ;
+    le quota ne concerne que l'API Mistral."""
+    import inspect
+
+    source = inspect.getsource(backends.chat)
+    assert "quota_out=quota_out" in source, "le dispatcher transmet le quota"
+    assert "chat_ollama" in source
+    chat_ollama_source = inspect.getsource(backends.chat_ollama)
+    assert "quota_out" not in chat_ollama_source, (
+        "le quota n'existe pas côté Ollama (local, pas de limite)"
+    )

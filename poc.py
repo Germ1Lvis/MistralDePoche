@@ -43,7 +43,9 @@ from mistraldepoche import ollama_setup
 from mistraldepoche.backends import chat, chat_mistral_vision, chat_ollama
 from mistraldepoche import capture as capture_mod
 from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
-from mistraldepoche.config import load_config, mistral_api_key, resolve_backend, save_config
+from mistraldepoche.config import (
+    config_path, load_config, mistral_api_key, resolve_backend, save_config, set_hidden,
+)
 from mistraldepoche.ollama_models import fetch_installed_models
 from mistraldepoche import system_info
 
@@ -228,16 +230,85 @@ def effective_system_prompt(config: dict) -> str:
     return (config.get("system_prompt_custom") or "").strip() or SYSTEM_PROMPT
 
 
+def online_elements_summary(image_names: list, context_len: int) -> list:
+    """S1 (V1.3, décision Germain 31/12) : lignes décrivant chaque élément
+    qui va partir EN LIGNE avec le message (images jointes, texte joint =
+    sélection ou fichier). Le bloc de validation inline de _send liste
+    ces éléments : tout nouveau type de donnée (docx, pptx...) suivra le
+    même chemin. Une liste vide = message texte seul, pas de bloc."""
+    lines = []
+    if image_names:
+        lines.append("🖼️ image(s) jointe(s) : " + ", ".join(image_names))
+    if context_len:
+        lines.append(f"📄 texte joint (sélection ou fichier, {context_len} caractères)")
+    return lines
+
+
+QUOTA_WINDOWS = [
+    ("second", "/s"), ("minute", "/min"), ("hour", "/h"), ("day", "/jour"),
+    ("week", "/semaine"), ("month", "/mois"),
+]
+QUOTA_METRICS = {"tokens": "token(s)", "requests": "requête(s)"}
+
+
+def quota_display(quota: dict) -> str:
+    """S3 (V1.3, retour terrain 31/12) : ligne lisible du quota API restant.
+    extract_quota retourne {'<suffixe>': int} où le suffixe est celui de
+    l'en-tête x-ratelimit-remaining-<suffixe> (retour terrain :
+    'tokens-minute'). Le dernier segment du suffixe est la fenêtre
+    (second, minute...), le reste la métrique (tokens, requests...).
+    Retourne '' si le dict est vide ou aucun suffixe exploitable."""
+    parts = []
+    for suffix, value in quota.items():
+        segments = suffix.rsplit("-", 1)
+        if len(segments) == 2:
+            metric, window = segments
+        else:
+            metric, window = suffix, ""
+        metric_label = QUOTA_METRICS.get(metric, metric)
+        window_label = dict(QUOTA_WINDOWS).get(window, (" / " + window) if window else "")
+        formatted = f"{value:,}".replace(",", " ")
+        parts.append(f"{formatted} {metric_label}{window_label}")
+    return "📊 Quota API restant : " + ", ".join(parts) if parts else ""
+
+
+def update_models_confirm(names: list) -> str:
+    """S2 (V1.3, décision Germain 31/12) : message de confirmation de la
+    mise à jour des modèles installés. « ollama pull » sur un modèle
+    déjà installé vérifie et re-télécharge sa dernière version : c'est
+    la commande de mise à jour. Liste vide = rien à demander."""
+    if not names:
+        return ""
+    listing = "\n".join("  - " + n for n in names)
+    return (
+        f"Mettre à jour les {len(names)} modèle(s) installé(s) ?\n\n"
+        f"{listing}\n\n"
+        "La mise à jour (ollama pull) télécharge la dernière version de "
+        "chaque modèle depuis ollama.com ; elle peut prendre du temps."
+    )
+
+
 def build_messages(
     selected_text: str, history: list, user_text: str, images: list = None,
     system_prompt: str = None,
 ) -> list:
     """Construit la liste de messages envoyée au backend.
 
-    Important : le contexte (sélection ou fichier joint) est FUSIONNÉ dans
-    le message system principal. L'API Mistral n'honore pas un deuxième
-    message "system" séparé : le contexte serait silencieusement perdu et
-    le modèle répondrait comme s'il n'avait rien reçu (retour terrain n°7).
+    Important (retour terrain 31/12, prouvé par test API direct) : le
+    contexte (sélection ou fichier joint) voyage dans le DERNIER message
+    user, PAS dans le message system. Deux pièges successifs : ( 1 )
+    l'API Mistral n'honore pas un deuxième message "system" séparé, le
+    contexte était perdu (retour terrain n°7) ; ( 2 ) fusionné dans le
+    PREMIER message system, mistral-small-latest l'ignore dès que
+    l'historique n'est pas vide : le pdf joint était « invisible »
+    après quelques échanges (refus « je ne peux pas analyser un
+    fichier sans son contenu » avec 6271 car. dans le system et
+    16 messages d'historique ; même payload à historique vide : OK).
+    Dans le dernier message user, le contexte est lu dans tous les cas,
+    même après un refus antérieur dans l'historique. L'historique ne
+    stocke que la question nue : le contexte est refusionné à CHAQUE
+    envoi tant qu'un joint est actif (selected_text), donc les
+    questions de suivi le reçoivent aussi.
 
     system_prompt : prompt actif (S5, ADR-10), défaut SYSTEM_PROMPT.
 
@@ -246,14 +317,15 @@ def build_messages(
     partent jamais vers le cloud (voir backends.strip_images).
     """
     system = system_prompt or SYSTEM_PROMPT
-    if selected_text:
-        system += (
-            "\n\nTexte joint par l'utilisateur (contexte de la discussion) :\n"
-            f'"""\n{selected_text}\n"""'
-        )
     messages = [{"role": "system", "content": system}]
     messages.extend(history)
-    user_message = {"role": "user", "content": user_text}
+    user_content = user_text
+    if selected_text:
+        user_content += (
+            "\n\nTexte joint par l'utilisateur (contenu du fichier ou sélection) :\n"
+            f'"""\n{selected_text}\n"""'
+        )
+    user_message = {"role": "user", "content": user_content}
     if images:
         user_message["images"] = list(images)
     messages.append(user_message)
@@ -566,6 +638,19 @@ def start_global_hotkey(app):
                 kernel32.GetModuleHandleW.restype = ctypes.c_void_p
                 kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
                 user32.SetWindowsHookExW.restype = ctypes.c_void_p
+                # Retour terrain 31/12 (log debug, session 13:10) : sans
+                # argtypes, le hmod 64 bits (argument 3) passait par la
+                # conversion int 32 bits par défaut -> OverflowError
+                # « int too long to convert » des que GetModuleHandleW
+                # renvoie une adresse haute : le repli hook etait mort,
+                # la 2e instance n'avait AUCUN raccourci (actif=False).
+                # Prototypes explicites (convention du projet).
+                user32.SetWindowsHookExW.argtypes = [
+                    ctypes.c_int,      # idHook
+                    ctypes.c_void_p,   # lpfn (procedure de hook)
+                    ctypes.c_void_p,   # hmod (HMODULE : vraie adresse 64 bits)
+                    ctypes.c_uint32,   # dwThreadId
+                ]
                 hmod = kernel32.GetModuleHandleW(None)
                 state["hook"] = user32.SetWindowsHookExW(
                     WH_KEYBOARD_LL, state["proc"], hmod, 0
@@ -597,6 +682,21 @@ def start_global_hotkey(app):
     return state
 
 
+_hidden_files = set()
+
+
+def _ensure_hidden(path) -> None:
+    """S4 (V1.3, décision Germain 31/12) : pose l'attribut caché Windows
+    sur nos fichiers (config.json, debug.log, error.log) pour ne pas
+    encombrer le dossier de l'exe dans l'Explorateur. Mémoïsé : un seul
+    essai par fichier et par session, même en cas d'échec (cosmétique,
+    jamais une cause d'erreur)."""
+    if path in _hidden_files:
+        return
+    _hidden_files.add(path)
+    set_hidden(path)
+
+
 def _debug_log_path() -> Path:
     """Log de débogage (retour terrain 29/12) : suit chaque étape de la
     capture (raccourci, presse-papiers, Ctrl+C simulé) pour diagnostiquer
@@ -614,8 +714,10 @@ def _debug_log_path() -> Path:
 
 def _debug_trace(message: str) -> None:
     try:
-        with open(_debug_log_path(), "a", encoding="utf-8") as f:
+        path = _debug_log_path()
+        with open(path, "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+        _ensure_hidden(path)
     except OSError:
         pass
 
@@ -656,6 +758,7 @@ def log_exception(exc_type, exc, tb) -> None:
         with open(path, "a", encoding="utf-8") as f:
             f.write("".join(traceback.format_exception(exc_type, exc, tb)))
             f.write("\n")
+        _ensure_hidden(path)
     except OSError:
         pass
     if getattr(sys, "frozen", False):
@@ -733,6 +836,14 @@ class ChatPoc(tk.Tk):
         self.backend = resolve_backend(self.config)
         self.history: list = []
         self.attached_images: list = []  # [{"name": ..., "b64": ...}, ...]
+        # S5 (V1.3, décision Germain 31/12) : un seul échange à la fois.
+        # _busy = une génération est en cours ; _generation = jeton de
+        # génération : toute interruption l'incrémente, et le worker dont
+        # le jeton ne correspond plus jette sa réponse (interruption ↩️,
+        # nouvelle conversation). Retour terrain 31/12 : deux envois
+        # concurrents laissaient la 1re réponse figée sur « Je réfléchis... ».
+        self._busy = False
+        self._generation = 0
         self._build_ui()
         self._center_and_show()
         threading.Thread(target=self._status_check, daemon=True).start()
@@ -1136,7 +1247,8 @@ class ChatPoc(tk.Tk):
         validation explicite, radios chat/vision/traduction) + UX S6
         (retour terrain 31/12 : liste installée non éditable, téléchargement
         par liste proposée, préréglage conseillé TEMPORAIRE enregistré par
-        le bouton « Enregistrer les rôles », menu contextuel ici). 
+        le bouton « Enregistrer les rôles », menu contextuel ici) + mise
+        à jour S2 V1.3 (re-pull des modèles installés avec validation). 
         L'architecture anglais + relais de traduction reste identique quel
         que soit le modèle vision (E11a)."""
         panel = tk.Toplevel(self)
@@ -1227,7 +1339,7 @@ class ChatPoc(tk.Tk):
         models_text.configure(state="disabled")
         status_label = tk.Label(models_frame, text="", bg=BG, fg="#666", anchor="w")
 
-        def show_models(models, error):
+        def show_models(models, error, status=None):
             models_text.configure(state="normal")
             models_text.delete("1.0", "end")
             if error:
@@ -1235,7 +1347,15 @@ class ChatPoc(tk.Tk):
                 models_text.insert("1.0", "Ollama ne répond pas.")
                 models_text.configure(state="disabled")
                 return
-            status_label.config(text=f"{len(models)} modèle(s) installé(s)")
+            # S2 (retour terrain V1.3) : après une mise à jour, le bilan
+            # final (« Mise à jour terminée » / « Échec... ») était écrasé
+            # immédiatement par le comptage de modèles (refresh_models
+            # appelé en dernier dans finish()). Le panneau reçoit un
+            # statut final à afficher à la place du comptage.
+            status_label.config(
+                text=status if status is not None
+                else f"{len(models)} modèle(s) installé(s)"
+            )
             chat_model = pending_roles.get("ollama_model_default") or ollama_setup.MODEL_DEFAULT
             vision_model = pending_roles.get("ollama_vision_model_default") or (
                 self.config.get("ollama_vision_model_default", "moondream")
@@ -1258,7 +1378,7 @@ class ChatPoc(tk.Tk):
             models_text.configure(state="disabled")
             rebuild_roles(models)
 
-        def refresh_models():
+        def refresh_models(final_status=None):
             status_label.config(text="Interrogation d'Ollama...")
 
             def worker():
@@ -1271,7 +1391,7 @@ class ChatPoc(tk.Tk):
                     # parasite via report_callback_exception.
                     if not panel.winfo_exists():
                         return
-                    show_models(models, error)
+                    show_models(models, error, status=final_status)
 
                 try:
                     self.after(0, apply_result)
@@ -1299,6 +1419,9 @@ class ChatPoc(tk.Tk):
             self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
         )
         state["models"] = []
+        # S2 : un double-clic ne doit pas lancer deux mises à jour
+        # parallèles (statuts entrelacés, pulls dupliqués).
+        state["updating"] = False
 
         def run_model_action(action, model):
             """Lance pull ou rm dans un thread ; le résultat revient au
@@ -1368,6 +1491,68 @@ class ChatPoc(tk.Tk):
         tk.Button(
             action_row, text="🗑️ Supprimer", command=remove_selected,
             relief="groove", cursor="hand2",
+        ).pack(side="left")
+
+        # --- S2 (V1.3) : mise à jour des modèles installés (ollama pull) ---
+        def update_all_models():
+            """S2 : re-pull de chaque modèle installé (ollama pull = mise
+            à jour), après validation explicite, un par un dans un thread."""
+            if state["updating"]:
+                status_label.config(text="Mise à jour déjà en cours...")
+                return
+            names = [m["name"] for m in state["models"]]
+            message = update_models_confirm(names)
+            if not message:
+                status_label.config(text="Aucun modèle installé à mettre à jour.")
+                return
+            if not self._ask_yesno(message):
+                return
+            state["updating"] = True
+
+            def set_status(text):
+                def apply():
+                    if not panel.winfo_exists():
+                        return  # le panneau a été fermé pendant la mise à jour
+                    status_label.config(text=text)
+
+                try:
+                    self.after(0, apply)
+                except RuntimeError:
+                    pass  # l'app se ferme pendant la mise à jour : rien à afficher
+
+            def worker():
+                failed = []
+                for index, name in enumerate(names, start=1):
+                    set_status(f"Mise à jour de {name} ({index}/{len(names)})...")
+                    if not ollama_setup.pull_model(name):
+                        failed.append(name)
+
+                def finish():
+                    if not panel.winfo_exists():
+                        return
+                    state["updating"] = False
+                    if failed:
+                        final_status = "Échec de la mise à jour : " + ", ".join(failed)
+                    else:
+                        final_status = (
+                            f"Mise à jour terminée : {len(names)} modèle(s) à jour ✔"
+                        )
+                    # S2 (retour terrain V1.3) : le bilan voyage avec le
+                    # refresh pour ne pas être écrasé par le comptage.
+                    refresh_models(final_status=final_status)
+
+                try:
+                    self.after(0, finish)
+                except RuntimeError:
+                    pass  # l'app se ferme pendant la mise à jour : rien à afficher
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        update_row = tk.Frame(models_frame, bg=BG)
+        update_row.pack(fill="x", padx=6, pady=(0, 6))
+        tk.Button(
+            update_row, text="🔄 Mettre à jour les modèles",
+            command=update_all_models, relief="groove", cursor="hand2",
         ).pack(side="left")
 
         # --- Radios S4 (ADR-9) : rôles chat / vision / traduction ---
@@ -1590,12 +1775,39 @@ class ChatPoc(tk.Tk):
         )
         text = captured or fallback
         if not text:
+            # Retour terrain 31/12 (ADR-19) : une image dans le
+            # presse-papiers (copiée, capture d'écran, fichier image
+            # copié dans l'Explorateur) ne donnait que « aucune
+            # sélection détectée » et n'atteignait JAMAIS le modèle
+            # vision : le raccourci ne gérait que le texte. Repli :
+            # l'image est jointe comme avec « Coller une image », la
+            # question partira au modèle vision avec le prochain
+            # message (LOCAL par défaut ; EN LIGNE uniquement après
+            # validation explicite du bloc inline).
+            image_b64, image_error = clipboard_image_b64()
+            if image_b64:
+                _debug_trace(
+                    "Ctrl+Alt+M : aucun texte, image du presse-papiers "
+                    f"jointe ({len(image_b64)} car. base64)"
+                )
+                self._attach_image("presse-papiers", image_b64)
+                if not self.entry.get("1.0", "end").strip():
+                    self.entry.insert(
+                        "1.0", "Voici une image. Peux-tu la décrire ?"
+                    )
+                self.deiconify()
+                self.lift()
+                self.attributes("-topmost", True)
+                self.focus_force()
+                return
+            _debug_trace(f"Ctrl+Alt+M : ni texte ni image ({image_error})")
             self._append(
                 "(Ctrl+Alt+M : aucune sélection détectée. Sélectionne du TEXTE "
                 "dans une application (navigateur, Word, éditeur...), puis "
                 "Ctrl+Alt+M : l'app copie la sélection elle-même, pas besoin de "
-                "faire Ctrl+C avant. Les fichiers de l'Explorateur passent par "
-                "le clic droit, pas par le raccourci. Détails de chaque essai "
+                "faire Ctrl+C avant. Une IMAGE copiée (ou un fichier image "
+                "copié dans l'Explorateur) est jointe directement par le "
+                "raccourci. Détails de chaque essai "
                 f"dans le log de débogage : {_debug_log_path()})\n",
                 "meta",
             )
@@ -1752,32 +1964,123 @@ class ChatPoc(tk.Tk):
         user_text = self.entry.get("1.0", "end").strip()
         if not user_text:
             return
+        # S5 (V1.3, décision Germain 31/12) : refuser un nouvel envoi pendant
+        # qu'une réponse se génère. Le message RESTE dans la zone d'invite
+        # (pas d'entry.delete) et partira au prochain envoi. Retour
+        # terrain : le 2e message partait en parallèle, s'intégrait à la
+        # réponse en cours et laissait des échanges croisés dans le fil.
+        if getattr(self, "_busy", False):
+            self._append(
+                "(non, pas tout de suite : je réfléchis, j'arrive. Ton "
+                "message reste dans la zone d'invite et partira au "
+                "prochain envoi. Pour m'arrêter : ↩️ Retirer le dernier "
+                "échange.)\n\n",
+                "meta",
+            )
+            return
         self.entry.delete("1.0", "end")
         self._append(f"🧑 {user_text}\n\n", "user")
+        # S1 (V1.3, décision Germain 31/12) : tout élément qui doit partir
+        # en ligne (image, sélection, fichier joint) est validé par un bloc
+        # INLINE dans la conversation, comme sur Le Chat : le message
+        # attend le clic, plus de popup modale. Un message texte seul part
+        # directement, avec le rappel habituel.
+        image_names = [img["name"] for img in self.attached_images]
+        elements = online_elements_summary(image_names, len(self.selected_text or ""))
+        if self.backend == "mistral" and elements:
+            self._show_inline_validation(user_text, elements)
+            return
+        self._cancel_inline_validation()
+        self._dispatch_send(user_text, self.backend)
+
+    def _show_inline_validation(self, user_text: str, elements: list):
+        """S1 : bloc de validation INLINE dans le fil de la conversation.
+        Le message est en attente jusqu'au clic sur un des deux boutons ;
+        la fenêtre garde la main (aucune popup au-dessus)."""
+        self._cancel_inline_validation()
+        desc = "\n".join("  " + e for e in elements)
+        self._append(
+            "⚠️ Ce message et son contenu joint vont partir EN LIGNE "
+            "(API Mistral) si vous validez :\n" + desc + "\n",
+            "meta",
+        )
+        bar = tk.Frame(self.conversation, bg=BG)
+        tk.Button(
+            bar, text="☁️ Envoyer en ligne", relief="groove", cursor="hand2",
+            command=lambda: self._resolve_inline_validation(user_text, "mistral"),
+        ).pack(side="left", padx=(0, 6))
+        tk.Button(
+            bar, text="🖥️ Rester local", relief="groove", cursor="hand2",
+            command=lambda: self._resolve_inline_validation(user_text, "ollama"),
+        ).pack(side="left")
+        self.conversation.configure(state="normal")
+        self.conversation.window_create("end", window=bar)
+        self.conversation.insert("end", "\n\n", "meta")
+        self.conversation.configure(state="disabled")
+        self.conversation.see("end")
+        self._inline_bar = bar
+
+    def _resolve_inline_validation(self, user_text: str, backend: str):
+        """S1 : clic sur un bouton du bloc inline : on retire le bloc, on
+        note le choix dans le fil, puis l'envoi réel part (_dispatch_send)."""
+        # S5 : même règle que _send pendant une génération : le clic est
+        # refusé MAIS le bloc reste affiché, cliquable une fois la
+        # réponse terminée.
+        if getattr(self, "_busy", False):
+            self._append(
+                "(non, pas tout de suite : je réfléchis, j'arrive. "
+                "Le bloc reste affiché, revalide-le au prochain tour.)\n\n",
+                "meta",
+            )
+            return
+        self._cancel_inline_validation()
+        choice = "→ envoyé en ligne ☁️" if backend == "mistral" else "→ analyse locale 🖥️"
+        self._append(f"{choice}\n\n", "meta")
+        self._dispatch_send(user_text, backend)
+
+    def _cancel_inline_validation(self):
+        """S1 : retire un bloc inline en attente (annulé par un nouvel
+        envoi ou par la résolution d'un clic)."""
+        bar = getattr(self, "_inline_bar", None)
+        if bar is None:
+            return
+        self._inline_bar = None
+        try:
+            bar.destroy()
+        except Exception:
+            pass  # la fenêtre s'est déjà fermée
+        self._append("(validation précédente annulée)\n\n", "meta")
+
+    def _dispatch_send(self, user_text: str, backend: str):
+        """S1 (V1.3) : envoi effectif du message, après validation inline
+        si des éléments devaient partir en ligne. _send ne fait plus que
+        la saisie et le point de validation."""
+        # S5 (V1.3) : une seule génération à la fois. _send et le clic
+        # inline refusent déjà les nouveaux envois quand _busy est posé ;
+        # le jeton _generation permet en plus d'ANNULER la génération en
+        # cours (↩️, nouvelle conversation) : le worker dont le jeton ne
+        # correspond plus jette sa réponse au lieu de l'afficher.
+        self._busy = True
+        self._generation += 1
+        generation = self._generation
+        _debug_trace(
+            f"envoi {backend} : contexte={len(self.selected_text or '')} car., "
+            f"historique={len(self.history)} message(s), "
+            f"images={len([i for i in self.attached_images])}"
+        )
         images = [img["b64"] for img in self.attached_images]
         if images:
-            # Cadrage local-first : l'image reste en LOCAL par défaut.
-            # S7 (décision Germain 31/12) : en mode CLOUD, l'utilisateur
-            # décide À CHAQUE envoi, avec un avertissement explicite :
-            # valider = l'image part en ligne (API Mistral), refuser =
-            # analyse locale avec le modèle vision Ollama, comme avant.
-            backend = "ollama"
-            model = poc_vision_model(self.config)
-            if self.backend != "ollama":
-                if self._ask_yesno(
-                    "Votre image va partir EN LIGNE pour être analysée "
-                    f"par l'API Mistral ({MODEL_CLOUD}).\n\n"
-                    "Valider pour l'envoyer ; sinon l'analyse restera "
-                    "locale (vos images ne quittent pas votre ordinateur)."
-                ):
-                    backend = "mistral"
-                    model = MODEL_CLOUD
-                    self._append(
-                        "☁️ Image jointe → analyse CLOUD validée : l'image "
-                        f"part en ligne ({model}).\n\n",
-                        "meta",
-                    )
-                else:
+            if backend == "mistral":
+                # S7 via S1 : l'image a été validée par le bloc inline.
+                model = MODEL_CLOUD
+                self._append(
+                    "☁️ Image jointe → analyse CLOUD : l'image part en "
+                    f"ligne ({model}).\n\n",
+                    "meta",
+                )
+            else:
+                model = poc_vision_model(self.config)
+                if self.backend != "ollama":
                     self._append(
                         f"🖥️ Image jointe → analyse LOCALE avec {model} "
                         "(vos images ne quittent jamais votre ordinateur).\n\n",
@@ -1786,14 +2089,13 @@ class ChatPoc(tk.Tk):
             self.attached_images = []
             self._refresh_images_label()
         else:
-            backend = self.backend
-            model = poc_model(self.config, self.backend)
+            model = poc_model(self.config, backend)
         if backend == "mistral":
             # ADR-8 (décision Germain 31/12) : le rappel en ligne s'affiche
             # à CHAQUE requête qui part en ligne, y compris quand l'app
             # démarre directement en CLOUD (config persistée) et après un
-            # aller-retour LOCAL/CLOUD. Pour la vision cloud, la validation
-            # explicite ci-dessus EST le rappel.
+            # aller-retour LOCAL/CLOUD, et aussi pour les envois validés
+            # par le bloc inline (image, éléments joints).
             self._append(f"{CLOUD_ONLINE_NOTICE}\n\n", "meta")
         if images and backend == "mistral":
             # Vision cloud (S7) : payload multimodal dédié, pas de relais
@@ -1816,12 +2118,33 @@ class ChatPoc(tk.Tk):
         started = time.time()
 
         first_token = {"seen": False}
+        # S3 (V1.3) : quota API restant, rempli par les backends cloud
+        # depuis les en-têtes x-ratelimit-remaining-* de la réponse.
+        quota = {}
+
+        def post(fn):
+            """S5 (V1.3) : file une action vers le fil principal SEULEMENT
+            si la génération est toujours la courante. Une interruption
+            (↩️ pendant la réflexion, 🧹 nouvelle conversation) incrémente
+            _generation : les actions déjà en file deviennent muettes et
+            la réponse du worker sera jetée."""
+            def run():
+                if generation == self._generation:
+                    fn()
+            try:
+                self.after(0, run)
+            except RuntimeError:
+                pass  # l'app se ferme pendant la génération : rien à afficher
+
+        def release_busy():
+            if generation == self._generation:
+                self._busy = False
 
         def on_chunk(piece: str):
             if not first_token["seen"]:
                 first_token["seen"] = True
-                self.after(0, self._clear_thinking)
-            self.after(0, lambda: self._append(piece, "assistant"))
+                post(self._clear_thinking)
+            post(lambda: self._append(piece, "assistant"))
 
         def worker():
             try:
@@ -1832,6 +2155,7 @@ class ChatPoc(tk.Tk):
                     reply = chat_mistral_vision(
                         self.config, model, user_text, images,
                         temperature=self.config.get("temperature"),
+                        quota_out=quota,
                     )
                 else:
                     reply = chat(
@@ -1846,18 +2170,26 @@ class ChatPoc(tk.Tk):
                         # moondream n'est pas affichée telle quelle, elle
                         # passe d'abord par le relais de traduction local.
                         on_chunk=None if images else on_chunk,
+                        quota_out=quota,
                     )
             except Exception as exc:
                 # exc est supprime par Python a la fin du bloc except : le
                 # message doit etre evalue ici, pas dans la lambda diferee.
+                if generation != self._generation:
+                    return  # S5 : génération interrompue : erreur jetée
                 message = f"\n⚠️ Erreur : {exc}\n\n"
-                self.after(0, self._clear_thinking)
-                self.after(0, lambda: self._append(message, "error"))
+                post(self._clear_thinking)
+                post(lambda: self._append(message, "error"))
                 if is_model_missing_error(message, backend):
                     # Ollama est là mais le modèle manque : proposer le
                     # téléchargement (avec validation explicite). Le modèle
                     # concerné est celui qui vient d'échouer (chat ou vision).
-                    self.after(0, lambda: self._ask_pull_model(model))
+                    post(lambda: self._ask_pull_model(model))
+                post(release_busy)
+                return
+            if generation != self._generation:
+                # S5 : génération interrompue pendant la requête : la
+                # réponse arrive trop tard, on la jette silencieusement.
                 return
             reply_text = reply.strip()
             if reply_text and images and backend == "ollama":
@@ -1874,16 +2206,18 @@ class ChatPoc(tk.Tk):
                         f"(traduction locale impossible : {trad_error} ; "
                         "réponse originale en anglais)\n"
                     )
-                    self.after(0, lambda: self._append(note, "meta"))
+                    post(lambda: self._append(note, "meta"))
                     if is_model_missing_error(trad_error, "ollama"):
                         trad_model = poc_model(self.config, "ollama")
-                        self.after(0, lambda: self._ask_pull_model(trad_model))
+                        post(lambda: self._ask_pull_model(trad_model))
+            if generation != self._generation:
+                return  # S5 : interruption pendant la traduction locale
             if reply_text:
                 self.history.append({"role": "assistant", "content": reply_text})
                 if images:
                     # Rien n'a été streamé : afficher la traduction finale.
-                    self.after(0, self._clear_thinking)
-                    self.after(0, lambda: self._append(reply_text, "assistant"))
+                    post(self._clear_thinking)
+                    post(lambda: self._append(reply_text, "assistant"))
             else:
                 # Réponse vide (retour terrain lot 1) : dire ce qui se passe
                 # au lieu d'un « Réponse terminée » seul, et ne pas polluer
@@ -1892,13 +2226,25 @@ class ChatPoc(tk.Tk):
                 # qu'à la vision locale ; en vision cloud on affiche le
                 # message générique.
                 notice = empty_reply_notice(bool(images) and backend == "ollama")
-                self.after(0, self._clear_thinking)
-                self.after(0, lambda: self._append(notice, "error"))
+                post(self._clear_thinking)
+                post(lambda: self._append(notice, "error"))
             elapsed = time.time() - started
             done = f"\n\n✅ Réponse terminée ({elapsed:.1f} s)\n\n"
             if reply_text:
-                self.after(0, lambda: self._append("\n\n", "assistant"))
-            self.after(0, lambda: self._append(done, "meta"))
+                post(lambda: self._append("\n\n", "assistant"))
+            post(lambda: self._append(done, "meta"))
+            if backend == "mistral" and quota:
+                # S3 (V1.3, décision Germain 31/12) : afficher le quota
+                # restant après chaque réponse cloud. L'API n'a pas
+                # d'endpoint dédié : la limite voyage dans les en-têtes
+                # x-ratelimit-remaining-* de chaque réponse. En-tête
+                # absent (proxy, API privée) = pas de ligne.
+                # Retour terrain 31/12 : suffixes variables selon le plan
+                # (tokens-minute observé) → formatage par quota_display.
+                quota_line = quota_display(quota)
+                if quota_line:
+                    post(lambda: self._append(quota_line + "\n\n", "meta"))
+            post(release_busy)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1915,11 +2261,23 @@ class ChatPoc(tk.Tk):
 
     def _new_conversation(self):
         """Efface tout : historique, contexte, sélection et affichage."""
+        # S5 : une génération en cours est aussi interrompue (même mécanisme
+        # que ↩️) : sa réponse ne polluera ni l'affichage ni le nouvel
+        # historique.
+        if getattr(self, "_busy", False):
+            self._generation += 1
+            self._busy = False
+            self._clear_thinking()
+            self._append("(génération en cours arrêtée)\n\n", "meta")
         self.history.clear()
         self.selected_text = ""
         self.attached_images = []
         self._refresh_images_label()
         self.ctx_frame.pack_forget()
+        # QA S1 : un bloc de validation inline en attente est annulé avec
+        # le reste (sinon le prochain envoi affichait une note d'annulation
+        # fantôme après le nettoyage).
+        self._cancel_inline_validation()
         self.conversation.configure(state="normal")
         self.conversation.delete("1.0", "end")
         self.conversation.configure(state="disabled")
@@ -1931,7 +2289,40 @@ class ChatPoc(tk.Tk):
 
         Enlève la dernière question ET les réponses qui suivent. Le texte
         reste affiché à l'écran, mais le modèle ne le recevra plus.
+
+        S5 (V1.3, décision Germain 31/12) : pendant une génération, ce
+        bouton est le coupe-circuit (« Pour arrêter une réflexion en
+        cours, le bouton devrait être retirer le dernier échange ») :
+        l'incrément du jeton fait jeter sa réponse au worker (y compris
+        les morceaux déjà streamés, qui restent affichés mais n'entrent
+        jamais dans la mémoire du modèle), et l'échange en cours est
+        retiré de l'historique.
         """
+        if getattr(self, "_busy", False):
+            self._generation += 1
+            self._busy = False
+            self._clear_thinking()
+            removed = 0
+            while self.history and self.history[-1]["role"] == "assistant":
+                self.history.pop()
+                removed += 1
+            if self.history and self.history[-1]["role"] == "user":
+                self.history.pop()
+                removed += 1
+            if removed == 0:
+                self._append(
+                    "(rien à retirer : la réponse est arrêtée, aucune "
+                    "question n'est en mémoire)\n\n",
+                    "meta",
+                )
+                return
+            self._append(
+                f"⏹️ Réflexion arrêtée, dernier échange retiré de la mémoire "
+                f"du modèle ({removed} message(s)). Le texte déjà affiché "
+                "reste ci-dessus mais ne sera jamais envoyé au modèle.\n\n",
+                "meta",
+            )
+            return
         removed = 0
         while self.history and self.history[-1]["role"] == "assistant":
             self.history.pop()
@@ -1951,6 +2342,13 @@ class ChatPoc(tk.Tk):
 
 def main() -> int:
     _install_error_logging()
+    # S4 (V1.3) : les fichiers créés avant cette version deviennent cachés
+    # au démarrage (config.json, debug.log) ; error.log le sera à sa
+    # première écriture. Pas de création de fichier ici : on ne cache que
+    # ce qui existe déjà.
+    for startup_path in (config_path(), _debug_log_path()):
+        if startup_path.is_file():
+            _ensure_hidden(startup_path)
     parser = argparse.ArgumentParser(
         description="MistralDePoche : discute avec Mistral du texte sélectionné."
     )
@@ -1992,23 +2390,29 @@ def main() -> int:
         return rc
     file_text = ""
     file_image_b64 = ""
+    file_error = ""
     if args.file:
         if Path(args.file).suffix.lower() in IMAGE_SUFFIXES:
-            # Clic droit Explorateur sur une image : même chemin que les
-            # boutons « Joindre un fichier » et « Coller une image »
-            # (retour terrain : ce chemin refusait les images, seul le
-            # routage texte existait).
             file_image_b64, file_error = read_image_b64(args.file)
         else:
             file_text, file_error = read_file_text(args.file)
         if file_error:
+            # Retour terrain 31/12 : ce message n'était visible que dans
+            # l'exe console ; dans l'exe fenêtré le print disparaissait et
+            # l'app repliait SILENCIEUSEMENT sur le presse-papiers :
+            # l'utilisateur croyait discuter son fichier alors que le
+            # modèle ne le voyait pas.
             print(f"Fichier non lu : {file_error}")
+            _debug_trace(f"fichier demandé non lu : {args.file} : {file_error}")
     if args.text is not None:
         selected = args.text
     elif file_image_b64:
         # Une image n'est pas du texte : pas de capture du presse-papiers.
         selected = ""
-    elif args.file and file_text:
+    elif args.file:
+        # Un fichier EXPLICITE ne fait jamais de repli presse-papiers :
+        # le texte tel quel ("" si erreur de lecture) ; l'erreur est
+        # affichée dans la conversation juste après l'ouverture.
         selected = file_text
     elif args.no_capture:
         selected = ""
@@ -2018,6 +2422,8 @@ def main() -> int:
     app = ChatPoc(selected_text=selected, use_hotkey=not args.no_hotkey)
     if file_image_b64:
         app._attach_image(Path(args.file).name, file_image_b64)
+    if args.file and file_error:
+        app._append(f"\n⚠️ Fichier non lu : {file_error}\n\n", "error")
     app.mainloop()
     return 0
 
