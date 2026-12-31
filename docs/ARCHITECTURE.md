@@ -176,6 +176,25 @@ explicite, persisté dans config.json).
   l'historique de la décision), case à cocher « toujours autoriser »
   (écartée : la validation doit rester par envoi).
 
+### ADR-13 : bouton « Mettre à jour les modèles » (V1.3 S2)
+- Décision : le panneau Paramètres propose un bouton « 🔄 Mettre à
+  jour les modèles » qui re-passe chaque modèle installé dans
+  `ollama pull` (la commande de pull sur un modèle déjà installé
+  vérifie et re-télécharge sa dernière version : c'est la commande de
+  mise à jour). Validation explicite avant de commencer (message
+  listant les modèles), puis un thread traite les modèles un par un
+  avec un statut par modèle (« Mise à jour de X (i/N)... »), un
+  bilan final (succès ou échecs nominatifs) et un rafraîchissement de
+  la liste. Les callbacks du thread vérifient que le panneau existe
+  encore (garde QA S3) : fermer le panneau pendant une mise à jour ne
+  fait aucune erreur.
+- Justification : demande Germain (backlog V1.3 validé) : les modèles
+  locaux évoluent, l'utilisateur doit pouvoir les rafraîchir sans
+  commande manuelle ; `ollama pull` est déjà la commande officielle.
+- Alternative écartée : mise à jour automatique au démarrage (écartée :
+  téléchargements lourds sans contrôle de l'utilisateur, contraire à
+  la philosophie « chaque étape demande une validation explicite »).
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

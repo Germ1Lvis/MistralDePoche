@@ -1305,3 +1305,43 @@ def test_new_conversation_cancels_pending_inline_validation():
     assert "_cancel_inline_validation()" in source, (
         "le nettoyage doit passer par l'annulation officielle du bloc"
     )
+
+
+# --- V1.3 S2 (décision Germain 31/12) : bouton Mettre à jour les modèles ---
+
+def test_update_models_confirm_lists_installed_models():
+    """S2 : le message de confirmation liste les modèles installés et
+    annonce le re-téléchargement ; liste vide = rien à demander."""
+    assert poc.update_models_confirm([]) == "", "rien à mettre à jour"
+    message = poc.update_models_confirm(["gemma3:1b", "moondream:1.8b"])
+    assert "2 modèle(s)" in message, "le compte des modèles est annoncé"
+    assert "gemma3:1b" in message and "moondream:1.8b" in message, (
+        "chaque modèle installé est listé"
+    )
+    assert "ollama pull" in message, "la commande de mise à jour est citée"
+
+
+def test_update_button_repulls_each_installed_model():
+    """S2 : le bouton Mettre à jour les modèles re-pull CHAQUE modèle
+    installé (ollama pull = mise à jour), après validation explicite."""
+    panel_source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "🔄 Mettre à jour les modèles" in panel_source, "le bouton existe"
+    assert "update_all_models" in panel_source, "l'action est branchée"
+    assert 'names = [m["name"] for m in state["models"]]' in panel_source, (
+        "la mise à jour porte sur les modèles installés affichés"
+    )
+    assert "ollama_setup.pull_model(name)" in panel_source, (
+        "chaque modèle passe par ollama pull (commande de mise à jour)"
+    )
+
+
+def test_update_worker_guards_panel_and_reports_failures():
+    """S2 : le thread de mise à jour vérifie que le panneau existe encore
+    à chaque étape (fermeture pendant un pull) et rapporte les échecs."""
+    panel_source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "def set_status" in panel_source and "winfo_exists" in panel_source, (
+        "les callbacks du thread vérifient le panneau"
+    )
+    assert "failed.append(name)" in panel_source, "les échecs sont collectés"
+    assert "Échec de la mise à jour" in panel_source, "les échecs sont affichés"
+    assert "refresh_models()" in panel_source, "la liste est rafraîchie à la fin"

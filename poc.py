@@ -242,6 +242,22 @@ def online_elements_summary(image_names: list, context_len: int) -> list:
     return lines
 
 
+def update_models_confirm(names: list) -> str:
+    """S2 (V1.3, décision Germain 31/12) : message de confirmation de la
+    mise à jour des modèles installés. « ollama pull » sur un modèle
+    déjà installé vérifie et re-télécharge sa dernière version : c'est
+    la commande de mise à jour. Liste vide = rien à demander."""
+    if not names:
+        return ""
+    listing = "\n".join("  - " + n for n in names)
+    return (
+        f"Mettre à jour les {len(names)} modèle(s) installé(s) ?\n\n"
+        f"{listing}\n\n"
+        "La mise à jour (ollama pull) télécharge la dernière version de "
+        "chaque modèle depuis ollama.com ; elle peut prendre du temps."
+    )
+
+
 def build_messages(
     selected_text: str, history: list, user_text: str, images: list = None,
     system_prompt: str = None,
@@ -1150,7 +1166,8 @@ class ChatPoc(tk.Tk):
         validation explicite, radios chat/vision/traduction) + UX S6
         (retour terrain 31/12 : liste installée non éditable, téléchargement
         par liste proposée, préréglage conseillé TEMPORAIRE enregistré par
-        le bouton « Enregistrer les rôles », menu contextuel ici). 
+        le bouton « Enregistrer les rôles », menu contextuel ici) + mise
+        à jour S2 V1.3 (re-pull des modèles installés avec validation). 
         L'architecture anglais + relais de traduction reste identique quel
         que soit le modèle vision (E11a)."""
         panel = tk.Toplevel(self)
@@ -1382,6 +1399,63 @@ class ChatPoc(tk.Tk):
         tk.Button(
             action_row, text="🗑️ Supprimer", command=remove_selected,
             relief="groove", cursor="hand2",
+        ).pack(side="left")
+
+        # --- S2 (V1.3) : mise à jour des modèles installés (ollama pull) ---
+        def update_all_models():
+            """S2 : re-pull de chaque modèle installé (ollama pull = mise
+            à jour), après validation explicite, un par un dans un thread."""
+            names = [m["name"] for m in state["models"]]
+            message = update_models_confirm(names)
+            if not message:
+                status_label.config(text="Aucun modèle installé à mettre à jour.")
+                return
+            if not self._ask_yesno(message):
+                return
+
+            def set_status(text):
+                def apply():
+                    if not panel.winfo_exists():
+                        return  # le panneau a été fermé pendant la mise à jour
+                    status_label.config(text=text)
+
+                try:
+                    self.after(0, apply)
+                except RuntimeError:
+                    pass  # l'app se ferme pendant la mise à jour : rien à afficher
+
+            def worker():
+                failed = []
+                for index, name in enumerate(names, start=1):
+                    set_status(f"Mise à jour de {name} ({index}/{len(names)})...")
+                    if not ollama_setup.pull_model(name):
+                        failed.append(name)
+
+                def finish():
+                    if not panel.winfo_exists():
+                        return
+                    if failed:
+                        status_label.config(
+                            text="Échec de la mise à jour : " + ", ".join(failed)
+                        )
+                    else:
+                        status_label.config(
+                            text=f"Mise à jour terminée : {len(names)} modèle(s) à jour ✔"
+                        )
+                    refresh_models()
+
+                try:
+                    self.after(0, finish)
+                except RuntimeError:
+                    pass  # l'app se ferme pendant la mise à jour : rien à afficher
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        update_row = tk.Frame(models_frame, bg=BG)
+        update_row.pack(fill="x", padx=6, pady=(0, 6))
+        tk.Button(
+            update_row, text="🔄 Mettre à jour les modèles",
+            command=update_all_models, relief="groove", cursor="hand2",
         ).pack(side="left")
 
         # --- Radios S4 (ADR-9) : rôles chat / vision / traduction ---
