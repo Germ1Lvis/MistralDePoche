@@ -306,6 +306,46 @@ explicite, persisté dans config.json).
   dernier message user (écartée : double coût de tokens pour un même
   résultat).
 
+### ADR-18 : délai d'attente Ollama à 30 minutes
+- Décision (retour terrain 31/12) : le délai de lecture HTTP des
+  requêtes Ollama passe de 300 s (5 min, codé en dur) à 1800 s
+  (30 min, constante `OLLAMA_TIMEOUT` dans backends.py).
+- Contexte : une question locale avec un contexte pdf (préfill de
+  ~1750 tokens sans AUCUN token émis pendant tout le prétraitement sur
+  une machine modeste) mourait avec « Read timed out (read
+  timeout=300.0) » alors que le modèle allait répondre ; les questions
+  courtes passaient. L'utilisateur garde le coupe-circuit ↩️ (S5) pour
+  arrêter une génération qui traîne : attendre n'est jamais un blocage.
+- Clarification (confusion terrain) : ce délai n'est PAS le réglage
+  « Garder le modèle en RAM » (keep_alive : combien de temps Ollama
+  garde le modèle chargé, 5 min / 30 min / toujours), qui est appliqué
+  correctement dans le payload ; les « 300 s » de l'erreur venaient du
+  délai HTTP, pas de keep_alive.
+- Alternative écartée : un réglage utilisateur dédié au délai (écartée :
+  un paramètre de plus à expliquer pour un cas marginal ; 30 min couvre
+  les machines lentes, ↩️ arrête les vrais blocages).
+
+### ADR-19 : Ctrl+Alt+M attache l'image du presse-papiers
+- Décision (retour terrain 31/12) : quand Ctrl+Alt+M ne trouve NI
+  sélection NI texte dans le presse-papiers, l'app tente l'image du
+  presse-papiers (image copiée, capture d'écran, fichier image copié
+  dans l'Explorateur) et la JOINT comme le bouton « Coller une image » :
+  la question part au modèle vision local (moondream), ou en cloud
+  après validation explicite du bloc inline.
+- Contexte : le raccourci ne gérait que le texte ; avec une image dans
+  le presse-papiers il affichait « aucune sélection détectée » et
+  l'image n'atteignait JAMAIS le modèle vision (retour terrain : « le
+  modèle d'analyse d'image n'est pas trigger, juste celui pour le
+  texte, donc il n'y arrive pas »). La capture de texte ne détruit pas
+  une image du presse-papiers (la restauration ne vide que si du texte
+  avait été lu), l'image est donc encore là au moment du repli.
+- Priorité inchangée : le texte capturé gagne toujours, l'image n'est
+  qu'un repli. Une image jointe part avec UN SEUL envoi ; la
+  description de l'analyse reste dans l'historique pour les questions
+  de suite. La vision cloud (mistral-small-latest, testée en direct :
+  l'image est bien traitée, prompt_tokens inclut l'image) reste
+  réservée à la validation explicite du bloc inline.
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

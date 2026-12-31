@@ -147,6 +147,24 @@ def test_chat_ollama_payload_contains_keep_alive(monkeypatch):
     assert captured["payload"]["keep_alive"] == "30m"
 
 
+# --- V1.3 retour terrain 31/12 (ADR-18) : délai local 30 minutes ---
+
+
+def test_chat_ollama_timeout_default_is_30_minutes():
+    """Retour terrain 31/12 : read timeout=300 s (5 min, codé en dur)
+    coupait les réponses Ollama lentes (question avec un contexte pdf :
+    aucun token émis pendant tout le préfill) avec « Read timed out
+    (read timeout=300.0) », alors que les questions courtes passaient.
+    Le délai de lecture local passe à 30 minutes ; le réglage keep_alive
+    (rétention du modèle en RAM) est un autre paramètre, appliqué lui
+    correctement, il ne contrôle pas ce délai."""
+    import inspect
+
+    default = inspect.signature(backends.chat_ollama).parameters["timeout"].default
+    assert default == 1800.0, "le délai de lecture local doit être 30 minutes"
+    assert backends.OLLAMA_TIMEOUT == 1800.0
+
+
 # --- V1.2 S7 (décision Germain 31/12) : vision cloud validée explicitement ---
 
 

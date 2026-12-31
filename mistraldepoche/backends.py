@@ -23,6 +23,18 @@ class BackendError(RuntimeError):
 # deux questions (réponse plus rapide au 2e message). -1 = toujours.
 KEEP_ALIVE_PAYLOADS = {"5m": "5m", "30m": "30m", "always": -1}
 
+# Retour terrain 31/12 (ADR-18) : le délai de lecture des requêtes
+# Ollama était codé à 300 s (5 min). Une question locale avec un
+# contexte pdf (préfill de ~1750 tokens sans AUCUN token émis pendant
+# tout le prétraitement sur une machine modeste) mourait avec
+# « Read timed out (read timeout=300.0) » alors que le modèle allait
+# répondre ; les questions courtes passaient. Le délai passe à 30
+# minutes : l'utilisateur garde le coupe-circuit ↩️ (S5) pour arrêter
+# une génération qui traîne. NB : ce délai HTTP n'a RIEN à voir avec
+# le réglage keep_alive (combien de temps Ollama garde le modèle en
+# RAM), qui lui est bien appliqué dans le payload.
+OLLAMA_TIMEOUT = 1800.0
+
 
 def ollama_keep_alive(config: dict):
     """Valeur keep_alive à envoyer dans le payload Ollama, ou None si le
@@ -211,7 +223,7 @@ def chat_ollama(
     messages: list,
     temperature: Optional[float] = None,
     on_chunk: Optional[Callable[[str], None]] = None,
-    timeout: Timeout = 300.0,
+    timeout: Timeout = OLLAMA_TIMEOUT,
 ) -> str:
     """Discussion avec Ollama en local (API /api/chat, streaming NDJSON)."""
     base_url = config.get("ollama_base_url", "http://localhost:11434").rstrip("/")

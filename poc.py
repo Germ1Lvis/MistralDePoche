@@ -1775,12 +1775,39 @@ class ChatPoc(tk.Tk):
         )
         text = captured or fallback
         if not text:
+            # Retour terrain 31/12 (ADR-19) : une image dans le
+            # presse-papiers (copiée, capture d'écran, fichier image
+            # copié dans l'Explorateur) ne donnait que « aucune
+            # sélection détectée » et n'atteignait JAMAIS le modèle
+            # vision : le raccourci ne gérait que le texte. Repli :
+            # l'image est jointe comme avec « Coller une image », la
+            # question partira au modèle vision avec le prochain
+            # message (LOCAL par défaut ; EN LIGNE uniquement après
+            # validation explicite du bloc inline).
+            image_b64, image_error = clipboard_image_b64()
+            if image_b64:
+                _debug_trace(
+                    "Ctrl+Alt+M : aucun texte, image du presse-papiers "
+                    f"jointe ({len(image_b64)} car. base64)"
+                )
+                self._attach_image("presse-papiers", image_b64)
+                if not self.entry.get("1.0", "end").strip():
+                    self.entry.insert(
+                        "1.0", "Voici une image. Peux-tu la décrire ?"
+                    )
+                self.deiconify()
+                self.lift()
+                self.attributes("-topmost", True)
+                self.focus_force()
+                return
+            _debug_trace(f"Ctrl+Alt+M : ni texte ni image ({image_error})")
             self._append(
                 "(Ctrl+Alt+M : aucune sélection détectée. Sélectionne du TEXTE "
                 "dans une application (navigateur, Word, éditeur...), puis "
                 "Ctrl+Alt+M : l'app copie la sélection elle-même, pas besoin de "
-                "faire Ctrl+C avant. Les fichiers de l'Explorateur passent par "
-                "le clic droit, pas par le raccourci. Détails de chaque essai "
+                "faire Ctrl+C avant. Une IMAGE copiée (ou un fichier image "
+                "copié dans l'Explorateur) est jointe directement par le "
+                "raccourci. Détails de chaque essai "
                 f"dans le log de débogage : {_debug_log_path()})\n",
                 "meta",
             )

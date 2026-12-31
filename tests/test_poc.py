@@ -808,6 +808,137 @@ def test_on_hotkey_traces_attempts():
     )
 
 
+def test_on_hotkey_attaches_clipboard_image_when_no_text(monkeypatch):
+    """Retour terrain 31/12 (ADR-19) : Ctrl+Alt+M avec une image dans le
+    presse-papiers (copiee, capture d'ecran, fichier image copie dans
+    l'Explorateur) affichait « aucune selection detectee » : l'image
+    n'atteignait JAMAIS le modele vision, seul le modele texte
+    repondait (« il n'y arrive pas »). Le raccourci doit joindre
+    l'image comme le bouton Coller une image."""
+    monkeypatch.setattr(poc, "get_selected_text", lambda: "")
+    monkeypatch.setattr(poc, "clipboard_text", lambda: "")
+    monkeypatch.setattr(
+        poc, "clipboard_image_b64", lambda max_side=1024: ("abc123", "")
+    )
+    attached = []
+    inserted = []
+    messages = []
+
+    class FakeEntry:
+        def get(self, start, end):
+            return "\n"
+
+        def insert(self, index, text):
+            inserted.append(text)
+
+    class FakeApp:
+        entry = FakeEntry()
+
+        def _attach_image(self, name, b64):
+            attached.append((name, b64))
+
+        def _append(self, text, tag=None):
+            messages.append(text)
+
+        def deiconify(self):
+            pass
+
+        def lift(self):
+            pass
+
+        def attributes(self, *args):
+            pass
+
+        def focus_force(self):
+            pass
+
+    poc.ChatPoc.on_hotkey(FakeApp())
+    assert ("presse-papiers", "abc123") in attached, (
+        "l'image du presse-papiers doit etre jointe"
+    )
+    assert inserted and "image" in inserted[0].lower(), (
+        "une question par defaut doit etre prete dans l'invite"
+    )
+    assert not messages, "aucun message d'echec quand une image est jointe"
+
+
+def test_on_hotkey_text_wins_over_clipboard_image(monkeypatch):
+    """Le texte reste LA priorite du raccourci : une image dans le
+    presse-papiers ne doit pas perturber la capture de texte."""
+    monkeypatch.setattr(poc, "get_selected_text", lambda: "texte sélectionné")
+    monkeypatch.setattr(
+        poc, "clipboard_image_b64", lambda max_side=1024: ("abc", "")
+    )
+    attached = []
+
+    class FakeFrame:
+        def pack(self, **kwargs):
+            pass
+
+    class FakeEntry:
+        def get(self, start, end):
+            return "question déjà tapée"
+
+        def insert(self, index, text):
+            pass
+
+    class FakeApp:
+        entry = FakeEntry()
+        ctx_frame = FakeFrame()
+        selected_text = ""
+
+        def _set_context(self, text):
+            pass
+
+        def _attach_image(self, name, b64):
+            attached.append((name, b64))
+
+        def _append(self, text, tag=None):
+            pass
+
+        def deiconify(self):
+            pass
+
+        def lift(self):
+            pass
+
+        def attributes(self, *args):
+            pass
+
+        def focus_force(self):
+            pass
+
+    app = FakeApp()
+    poc.ChatPoc.on_hotkey(app)
+    assert app.selected_text == "texte sélectionné", "le texte capturé gagne"
+    assert attached == [], "pas d'image jointe quand du texte est capturé"
+
+
+def test_on_hotkey_no_text_no_image_keeps_actionnable_message(monkeypatch):
+    """Ni texte ni image : le message expliquant le geste attendu reste
+    affiche (et mentionne desormais le repli image)."""
+    monkeypatch.setattr(poc, "get_selected_text", lambda: "")
+    monkeypatch.setattr(poc, "clipboard_text", lambda: "")
+    monkeypatch.setattr(
+        poc,
+        "clipboard_image_b64",
+        lambda max_side=1024: ("", "aucune image dans le presse-papiers"),
+    )
+    messages = []
+
+    class FakeApp:
+        def _append(self, text, tag=None):
+            messages.append(text)
+
+    poc.ChatPoc.on_hotkey(FakeApp())
+    assert messages and "aucune sélection détectée" in messages[0], (
+        "le message actionnable doit rester affiche"
+    )
+    assert "IMAGE" in messages[0], (
+        "le message doit mentionner le repli image du presse-papiers"
+    )
+
+
 def test_hotkey_hook_prototypes_64bit_safe():
     """Revue QA lot 1 : GetModuleHandleW renvoie un HMODULE, vraie
     adresse 64 bits. Sans restype explicite, ctypes le tronque sur 32
