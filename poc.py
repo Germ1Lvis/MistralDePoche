@@ -1350,6 +1350,9 @@ class ChatPoc(tk.Tk):
             self.config.get("ollama_model_default", ollama_setup.MODEL_DEFAULT)
         )
         state["models"] = []
+        # S2 : un double-clic ne doit pas lancer deux mises à jour
+        # parallèles (statuts entrelacés, pulls dupliqués).
+        state["updating"] = False
 
         def run_model_action(action, model):
             """Lance pull ou rm dans un thread ; le résultat revient au
@@ -1425,6 +1428,9 @@ class ChatPoc(tk.Tk):
         def update_all_models():
             """S2 : re-pull de chaque modèle installé (ollama pull = mise
             à jour), après validation explicite, un par un dans un thread."""
+            if state["updating"]:
+                status_label.config(text="Mise à jour déjà en cours...")
+                return
             names = [m["name"] for m in state["models"]]
             message = update_models_confirm(names)
             if not message:
@@ -1432,6 +1438,7 @@ class ChatPoc(tk.Tk):
                 return
             if not self._ask_yesno(message):
                 return
+            state["updating"] = True
 
             def set_status(text):
                 def apply():
@@ -1454,6 +1461,7 @@ class ChatPoc(tk.Tk):
                 def finish():
                     if not panel.winfo_exists():
                         return
+                    state["updating"] = False
                     if failed:
                         status_label.config(
                             text="Échec de la mise à jour : " + ", ".join(failed)

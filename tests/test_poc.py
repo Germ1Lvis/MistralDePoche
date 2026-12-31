@@ -1387,3 +1387,14 @@ def test_startup_hides_preexisting_files():
     assert "_error_log_path()" not in main_source, (
         "error.log n'est pas créé au démarrage : caché à sa première écriture"
     )
+
+
+def test_update_all_models_blocks_double_click():
+    """QA S2 : un double-clic ne lance pas deux mises à jour parallèles
+    (drapeau state['updating'], réarmé à la fin de la mise à jour)."""
+    panel_source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert 'state["updating"]' in panel_source, "le drapeau de mise à jour existe"
+    assert '"Mise à jour déjà en cours..."' in panel_source, (
+        "un clic pendant la mise à jour est refusé avec un message"
+    )
+    assert 'state["updating"] = False' in panel_source, "le drapeau est réarmé à la fin"
