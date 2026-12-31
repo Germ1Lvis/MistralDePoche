@@ -28,6 +28,11 @@ avec Germain sur l'exe V1.00 : ligne d'état au démarrage, entrée visible au
 clic droit sur un fichier .txt dans l'Explorateur (après redémarrage de
 l'Explorateur), comportement de la commande enregistrée. La capture du texte
 sélectionné dans les applications passe par Ctrl+Alt+M (limite Windows).
+Décision du 31/12 (Germain, révoque le défaut accepté « nouvelle instance
+par clic droit ») : **mono-fenêtre**. Un 2e lancement (clic droit, double
+démarrage) ne crée plus de nouvelle instance : la fenêtre existante passe au
+premier plan et reçoit le fichier demandé (ADR-20). Pour repartir d'un
+contexte propre, « 🧹 nouvelle conversation » efface le précédent.
 
 ### E04 : LOCAL/CLOUD
 C'est l'exigence de cadrage de décembre rendue visible : local par défaut,

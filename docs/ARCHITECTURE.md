@@ -346,6 +346,46 @@ explicite, persisté dans config.json).
   l'image est bien traitée, prompt_tokens inclut l'image) reste
   réservée à la validation explicite du bloc inline.
 
+### ADR-20 : garde mono-instance (V1.3.1)
+- Décision (Germain, 31/12) : le défaut historique « une nouvelle
+  instance à chaque clic droit » (E03, alors accepté) est RÉVOQUÉ : une
+  seule fenêtre vit à la fois ; pour un 2e contexte, « 🧹 nouvelle
+  conversation » efface le précédent.
+- Contexte : deux fenêtres simultanées (vues dans les logs du 31/12 :
+  démarrages 15:07 méthode=hook / 15:11 méthode=RegisterHotKey)
+  créaient quatre familles de problèmes observés : le raccourci global
+  n'appartient qu'à une instance (erreur 1409, repli hook), le
+  contexte et l'historique sont séparés par fenêtre (bug pdf « une
+  fois sur 2 » : fichier joint dans une fenêtre, question tapée dans
+  l'autre), écritures concurrentes dans debug.log et config.json
+  (dernier écrivain gagne), double charge Ollama (files d'attente,
+  timeouts aggravés).
+- Mécanisme (`mistraldepoche/single_instance.py`) : au démarrage, l'app
+  pose un mutex nommé Windows (`CreateMutexW`, nom
+  `MistralDePoche_SingleInstance`, prototypes explicites 64 bits,
+  lecture de `GetLastError` via `use_last_error`). 2e lancement : le
+  mutex existe déjà -> l'instance écrit sa demande dans un petit
+  fichier relais JSON à côté de config.json (`instance-relay.json` :
+  chemin du fichier du clic droit, ou null) et quitte ; la fenêtre
+  existante, qui surveille ce fichier toutes les 500 ms
+  (`ChatPoc._poll_relay`), passe au premier plan et joint le fichier
+  par le MÊME chemin que le bouton « Joindre » : le fichier remplace
+  le contexte courant, l'historique et les images jointes restent.
+  `--install-menu` (installation du menu contextuel) n'est pas bloqué.
+- Dégradations assumées : mutex impossible à poser -> l'app démarre
+  quand même (comportement d'avant V1.3.1, tracé) ; relais en échec ->
+  le 2e lancement quitte quand même avec un message (pas de 2e fenêtre
+  quand même) ; le mutex est libéré par Windows à la mort du process :
+  pas de verrou fantôme après un crash. Une demande relayée dont la
+  suppression échoue n'est PAS traitée (elle serait rejouée en boucle
+  au poll suivant) ; toute erreur de relais n'est affichée qu'une fois
+  par changement.
+- Alternatives écartées : WM_COPYDATA vers la fenêtre existante
+  (nécessite une procédure de fenêtre Tk, fragile) ; socket locale
+  (dépendance réseau pour transmettre un chemin, overkill) ; refuser
+  le 2e lancement sans relais (on perdrait le clic droit : le fichier
+  doit arriver quelque part).
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

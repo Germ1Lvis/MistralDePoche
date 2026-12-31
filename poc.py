@@ -40,6 +40,7 @@ import requests
 
 from context_menu import COMMAND_KEY, MENU_KEY, MENU_LABEL
 from mistraldepoche import ollama_setup
+from mistraldepoche import single_instance
 from mistraldepoche.backends import chat, chat_mistral_vision, chat_ollama
 from mistraldepoche import capture as capture_mod
 from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
@@ -49,8 +50,13 @@ from mistraldepoche.config import (
 from mistraldepoche.ollama_models import fetch_installed_models
 from mistraldepoche import system_info
 
-# Version affichée dans le titre de la fenêtre (V1.1 = lecture riche).
-APP_VERSION = "1.1"
+# Version affichée dans le titre de la fenêtre (V1.3.1 = mono-instance).
+APP_VERSION = "1.3.1"
+
+# ADR-20 : fréquence de surveillance du relais des 2e lancements
+# (mono-instance). 500 ms : un clic droit transmis est visible à l'oeil
+# nu comme instantané, pour un simple test d'existence de fichier.
+RELAY_POLL_MS = 500
 
 SYSTEM_PROMPT = (
     "Tu es Mistral, un assistant utile, direct et bienveillant. "
@@ -844,12 +850,18 @@ class ChatPoc(tk.Tk):
         # concurrents laissaient la 1re réponse figée sur « Je réfléchis... ».
         self._busy = False
         self._generation = 0
+        # ADR-20 : relais des 2e lancements (mono-instance) ; l'erreur du
+        # poll n'est affichée qu'une fois par changement.
+        self._relay_last_error = ""
         self._build_ui()
         self._center_and_show()
         threading.Thread(target=self._status_check, daemon=True).start()
         self._hotkey = None
         if use_hotkey:
             self.after(500, self._start_hotkey)
+        # ADR-20 : cette instance tient le verrou mono-instance, elle
+        # surveille les demandes des lancements suivants.
+        self.after(RELAY_POLL_MS, self._poll_relay)
 
     def _start_hotkey(self):
         try:
@@ -1879,10 +1891,38 @@ class ChatPoc(tk.Tk):
             self._append(f"\n⚠️ Image non collée : {error}\n\n", "error")
             return
         self._attach_image("presse-papiers", b64)
+        self._front_window()
+
+    def _front_window(self):
+        """Remet la fenêtre au premier plan (coller image, relais mono-instance)."""
         self.deiconify()
         self.lift()
         self.attributes("-topmost", True)
         self.focus_force()
+
+    def _poll_relay(self):
+        """ADR-20 : consomme les demandes des 2e lancements (mono-instance).
+
+        Toutes les RELAY_POLL_MS ms : un 2e lancement (clic droit
+        Explorateur, double démarrage) a écrit sa demande dans le
+        fichier relais et quitté ; ici on passe au premier plan puis on
+        joint le fichier demandé. Le poll est reprogrammé EN PREMIER :
+        une erreur pendant le traitement ne doit jamais tuer la boucle.
+        """
+        self.after(RELAY_POLL_MS, self._poll_relay)
+        payload, error = single_instance.consume_relay()
+        if error:
+            if error != self._relay_last_error:
+                self._relay_last_error = error
+                self._append(f"\n⚠️ Relais mono-instance : {error}\n\n", "error")
+            return
+        self._relay_last_error = ""
+        if payload is None:
+            return
+        self._front_window()
+        file_arg = payload.get("file")
+        if isinstance(file_arg, str) and file_arg:
+            self._attach_file_path(file_arg)
 
     def _attach_file(self):
         """Joindre un fichier (txt, md, pdf, docx) ou une image en contexte."""
@@ -1896,16 +1936,25 @@ class ChatPoc(tk.Tk):
         )
         if not path:
             return
+        self._attach_file_path(path)
+        self._front_window()
+
+    def _attach_file_path(self, path: str):
+        """Joint le fichier demandé : bouton « Joindre » et relais
+        mono-instance (ADR-20) partagent ce chemin.
+
+        Un clic droit Explorateur sur une app déjà ouverte prend ce
+        chemin : le fichier REMPLACE le contexte courant (décision
+        Germain 31/12 : pour un 2e contexte, « nouvelle conversation »
+        efface le précédent ; l'historique et les images jointes
+        restent).
+        """
         if Path(path).suffix.lower() in IMAGE_SUFFIXES:
             b64, error = read_image_b64(path)
             if error:
                 self._append(f"\n⚠️ Fichier non lu : {error}\n\n", "error")
                 return
             self._attach_image(Path(path).name, b64)
-            self.deiconify()
-            self.lift()
-            self.attributes("-topmost", True)
-            self.focus_force()
             return
         text, error = read_file_text(path)
         if error:
@@ -1923,10 +1972,6 @@ class ChatPoc(tk.Tk):
             f"📄 Fichier joint : {name} ({len(text)} car.) — posez vos questions.\n\n",
             "meta",
         )
-        self.deiconify()
-        self.lift()
-        self.attributes("-topmost", True)
-        self.focus_force()
 
     def _append(self, text: str, tag: str):
         self.conversation.configure(state="normal")
@@ -2388,6 +2433,35 @@ def main() -> int:
             else:
                 messagebox.showerror("MistralDePoche", "Échec de l'installation du menu contextuel.")
         return rc
+    # ADR-20 (décision Germain 31/12, révoque le défaut E03) :
+    # mono-instance. Deux fenêtres simultanées séparaient contexte et
+    # historique (pdf « perdu une fois sur 2 »), se disputaient le
+    # raccourci (erreur 1409), écrivaient à deux dans debug.log et
+    # config.json et doublaient la charge Ollama.
+    lock, lock_error = single_instance.acquire_instance_lock()
+    if lock is None and lock_error == "already-running":
+        forwarded, forward_error = single_instance.forward_launch(args.file)
+        if forwarded:
+            print("Une fenêtre MistralDePoche est déjà ouverte : "
+                  "elle passe au premier plan.")
+            _debug_trace(
+                f"2e lancement : transmis à la fenêtre existante "
+                f"(fichier={args.file or 'aucun'})"
+            )
+        else:
+            print(f"Une fenêtre est déjà ouverte mais le relais a échoué : "
+                  f"{forward_error}")
+            _debug_trace(f"2e lancement : relais en échec : {forward_error}")
+        return 0
+    if lock is None:
+        # Verrou impossible à poser : on démarre quand même (comportement
+        # d'avant la mono-instance, dégradé et tracé) plutôt que de
+        # refuser l'app.
+        _debug_trace(f"verrou mono-instance non posé : {lock_error}")
+    else:
+        # Une demande reçue pendant qu'aucune fenêtre ne vivait : un
+        # reste de relais ne doit pas être rejoué à l'ouverture.
+        single_instance.clear_relay()
     file_text = ""
     file_image_b64 = ""
     file_error = ""
@@ -2420,6 +2494,9 @@ def main() -> int:
         selected = get_selected_text() or clipboard_text()
 
     app = ChatPoc(selected_text=selected, use_hotkey=not args.no_hotkey)
+    # ADR-20 : le handle du mutex doit vivre aussi longtemps que la
+    # fenêtre ; Windows libère le mutex à la mort du process.
+    app._instance_lock = lock
     if file_image_b64:
         app._attach_image(Path(args.file).name, file_image_b64)
     if args.file and file_error:
