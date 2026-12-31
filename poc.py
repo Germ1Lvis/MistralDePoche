@@ -228,6 +228,20 @@ def effective_system_prompt(config: dict) -> str:
     return (config.get("system_prompt_custom") or "").strip() or SYSTEM_PROMPT
 
 
+def online_elements_summary(image_names: list, context_len: int) -> list:
+    """S1 (V1.3, décision Germain 31/12) : lignes décrivant chaque élément
+    qui va partir EN LIGNE avec le message (images jointes, texte joint =
+    sélection ou fichier). Le bloc de validation inline de _send liste
+    ces éléments : tout nouveau type de donnée (docx, pptx...) suivra le
+    même chemin. Une liste vide = message texte seul, pas de bloc."""
+    lines = []
+    if image_names:
+        lines.append("🖼️ image(s) jointe(s) : " + ", ".join(image_names))
+    if context_len:
+        lines.append(f"📄 texte joint (sélection ou fichier, {context_len} caractères)")
+    return lines
+
+
 def build_messages(
     selected_text: str, history: list, user_text: str, images: list = None,
     system_prompt: str = None,
@@ -1754,30 +1768,84 @@ class ChatPoc(tk.Tk):
             return
         self.entry.delete("1.0", "end")
         self._append(f"🧑 {user_text}\n\n", "user")
+        # S1 (V1.3, décision Germain 31/12) : tout élément qui doit partir
+        # en ligne (image, sélection, fichier joint) est validé par un bloc
+        # INLINE dans la conversation, comme sur Le Chat : le message
+        # attend le clic, plus de popup modale. Un message texte seul part
+        # directement, avec le rappel habituel.
+        image_names = [img["name"] for img in self.attached_images]
+        elements = online_elements_summary(image_names, len(self.selected_text or ""))
+        if self.backend == "mistral" and elements:
+            self._show_inline_validation(user_text, elements)
+            return
+        self._cancel_inline_validation()
+        self._dispatch_send(user_text, self.backend)
+
+    def _show_inline_validation(self, user_text: str, elements: list):
+        """S1 : bloc de validation INLINE dans le fil de la conversation.
+        Le message est en attente jusqu'au clic sur un des deux boutons ;
+        la fenêtre garde la main (aucune popup au-dessus)."""
+        self._cancel_inline_validation()
+        desc = "\n".join("  " + e for e in elements)
+        self._append(
+            "⚠️ Ce message et son contenu joint vont partir EN LIGNE "
+            "(API Mistral) si vous validez :\n" + desc + "\n",
+            "meta",
+        )
+        bar = tk.Frame(self.conversation, bg=BG)
+        tk.Button(
+            bar, text="☁️ Envoyer en ligne", relief="groove", cursor="hand2",
+            command=lambda: self._resolve_inline_validation(user_text, "mistral"),
+        ).pack(side="left", padx=(0, 6))
+        tk.Button(
+            bar, text="🖥️ Rester local", relief="groove", cursor="hand2",
+            command=lambda: self._resolve_inline_validation(user_text, "ollama"),
+        ).pack(side="left")
+        self.conversation.configure(state="normal")
+        self.conversation.window_create("end", window=bar)
+        self.conversation.insert("end", "\n\n", "meta")
+        self.conversation.configure(state="disabled")
+        self.conversation.see("end")
+        self._inline_bar = bar
+
+    def _resolve_inline_validation(self, user_text: str, backend: str):
+        """S1 : clic sur un bouton du bloc inline : on retire le bloc, on
+        note le choix dans le fil, puis l'envoi réel part (_dispatch_send)."""
+        self._cancel_inline_validation()
+        choice = "→ envoyé en ligne ☁️" if backend == "mistral" else "→ analyse locale 🖥️"
+        self._append(f"{choice}\n\n", "meta")
+        self._dispatch_send(user_text, backend)
+
+    def _cancel_inline_validation(self):
+        """S1 : retire un bloc inline en attente (annulé par un nouvel
+        envoi ou par la résolution d'un clic)."""
+        bar = getattr(self, "_inline_bar", None)
+        if bar is None:
+            return
+        self._inline_bar = None
+        try:
+            bar.destroy()
+        except Exception:
+            pass  # la fenêtre s'est déjà fermée
+        self._append("(validation précédente annulée)\n\n", "meta")
+
+    def _dispatch_send(self, user_text: str, backend: str):
+        """S1 (V1.3) : envoi effectif du message, après validation inline
+        si des éléments devaient partir en ligne. _send ne fait plus que
+        la saisie et le point de validation."""
         images = [img["b64"] for img in self.attached_images]
         if images:
-            # Cadrage local-first : l'image reste en LOCAL par défaut.
-            # S7 (décision Germain 31/12) : en mode CLOUD, l'utilisateur
-            # décide À CHAQUE envoi, avec un avertissement explicite :
-            # valider = l'image part en ligne (API Mistral), refuser =
-            # analyse locale avec le modèle vision Ollama, comme avant.
-            backend = "ollama"
-            model = poc_vision_model(self.config)
-            if self.backend != "ollama":
-                if self._ask_yesno(
-                    "Votre image va partir EN LIGNE pour être analysée "
-                    f"par l'API Mistral ({MODEL_CLOUD}).\n\n"
-                    "Valider pour l'envoyer ; sinon l'analyse restera "
-                    "locale (vos images ne quittent pas votre ordinateur)."
-                ):
-                    backend = "mistral"
-                    model = MODEL_CLOUD
-                    self._append(
-                        "☁️ Image jointe → analyse CLOUD validée : l'image "
-                        f"part en ligne ({model}).\n\n",
-                        "meta",
-                    )
-                else:
+            if backend == "mistral":
+                # S7 via S1 : l'image a été validée par le bloc inline.
+                model = MODEL_CLOUD
+                self._append(
+                    "☁️ Image jointe → analyse CLOUD : l'image part en "
+                    f"ligne ({model}).\n\n",
+                    "meta",
+                )
+            else:
+                model = poc_vision_model(self.config)
+                if self.backend != "ollama":
                     self._append(
                         f"🖥️ Image jointe → analyse LOCALE avec {model} "
                         "(vos images ne quittent jamais votre ordinateur).\n\n",
@@ -1786,14 +1854,13 @@ class ChatPoc(tk.Tk):
             self.attached_images = []
             self._refresh_images_label()
         else:
-            backend = self.backend
-            model = poc_model(self.config, self.backend)
+            model = poc_model(self.config, backend)
         if backend == "mistral":
             # ADR-8 (décision Germain 31/12) : le rappel en ligne s'affiche
             # à CHAQUE requête qui part en ligne, y compris quand l'app
             # démarre directement en CLOUD (config persistée) et après un
-            # aller-retour LOCAL/CLOUD. Pour la vision cloud, la validation
-            # explicite ci-dessus EST le rappel.
+            # aller-retour LOCAL/CLOUD. Pour les éléments joints, le bloc
+            # de validation inline EST le rappel.
             self._append(f"{CLOUD_ONLINE_NOTICE}\n\n", "meta")
         if images and backend == "mistral":
             # Vision cloud (S7) : payload multimodal dédié, pas de relais

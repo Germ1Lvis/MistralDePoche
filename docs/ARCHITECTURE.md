@@ -154,6 +154,28 @@ explicite, persisté dans config.json).
   validation par image exigée), configuration « vision cloud » persistée
   (écartée : la validation doit rester au moment de l'envoi).
 
+### ADR-12 : validation inline des envois en ligne (V1.3 S1)
+- Décision : tout élément qui doit partir en ligne (image jointe, texte
+  joint = sélection ou fichier, et demain tout nouveau type de pièce
+  jointe) est validé par un bloc INLINE dans la conversation, au moment
+  de l'envoi : le message attend le clic sur « ☁️ Envoyer en ligne » ou
+  « 🖥️ Rester local », la fenêtre garde la main (aucune popup modale).
+  Un message texte seul part directement avec le rappel habituel. En
+  LOCAL, aucun bloc ne s'affiche. La mécanique est générique :
+  `online_elements_summary(image_names, context_len)` liste les
+  éléments, `_send` n'est plus que saisie + point de validation,
+  `_dispatch_send(user_text, backend)` effectue l'envoi (chemins S7
+  conservés). Un nouvel envoi pendant qu'un bloc attend l'annule
+  (widgets détruits, note dans le fil).
+- Justification : retour terrain Germain 31/12 (« idéalement il faudrait
+  ce blocage pour chaque nouvel élément proposé pour partir en ligne,
+  image ou fichier, intégré à la conversation comme sur Le Chat ») ;
+  chaque nouveau format (docx, pptx...) suit le même chemin sans rien
+  réécrire.
+- Alternative écartée : popup modale (S7, remplacée : cache le fil et
+  l'historique de la décision), case à cocher « toujours autoriser »
+  (écartée : la validation doit rester par envoi).
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

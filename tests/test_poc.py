@@ -593,7 +593,7 @@ def test_empty_reply_notice_variants():
 def test_send_handles_empty_reply():
     """Source-scan : le worker de _send doit brancher empty_reply_notice
     quand la reponse est vide (comportement GUI non testable hors Windows)."""
-    source = inspect.getsource(poc.ChatPoc._send)
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert "empty_reply_notice" in source, (
         "une reponse vide doit declencher un message visible a l'utilisateur"
     )
@@ -735,7 +735,7 @@ def test_translate_vision_reply_reports_errors(monkeypatch):
 def test_send_vision_relay_and_no_streaming():
     """Source-scan : la vision ne streame pas (la reponse anglaise n'est
     pas affichee telle quelle) et passe par le relais de traduction."""
-    source = inspect.getsource(poc.ChatPoc._send)
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert "translate_vision_reply" in source, (
         "la reponse vision doit etre traduite par le relais local"
     )
@@ -861,7 +861,7 @@ def test_backend_badge_local_and_cloud():
 def test_send_shows_backend_badge_before_reply():
     """ADR-8 : le badge doit etre insere dans _send AVANT la reponse,
     pour chaque message (source-scan, comme les conventions du lot 1)."""
-    source = inspect.getsource(poc.ChatPoc._send)
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert "backend_badge" in source, (
         "chaque requete doit afficher la ligne meta LOCAL/CLOUD"
     )
@@ -889,7 +889,7 @@ def test_send_shows_online_notice_every_cloud_message():
     """ADR-8 (décision Germain 31/12) : le rappel « vos requêtes partent
     en ligne » s'affiche à CHAQUE requête CLOUD, y compris au démarrage
     direct en CLOUD (source-scan, conventions du lot 1)."""
-    source = inspect.getsource(poc.ChatPoc._send)
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert 'backend == "mistral"' in source and "CLOUD_ONLINE_NOTICE" in source, (
         "_send doit afficher le rappel en ligne a chaque envoi CLOUD"
     )
@@ -1060,7 +1060,7 @@ def test_build_messages_uses_custom_system_prompt():
 def test_send_applies_response_settings():
     """S5 : _send doit passer le prompt effectif à build_messages et la
     température configurée à chat (source-scan, conventions du lot 1)."""
-    send_source = inspect.getsource(poc.ChatPoc._send)
+    send_source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert "effective_system_prompt" in send_source, "prompt actif envoyé au modèle"
     assert "temperature" in send_source, "température des réglages appliquée"
 
@@ -1166,23 +1166,20 @@ def test_models_panel_roles_button_persists_not_radios():
 
 
 def test_send_vision_cloud_asks_validation():
-    """S7 : en mode CLOUD, une image jointe ne part en ligne QU'après
-    validation explicite (_ask_yesno à chaque envoi) ; refus = analyse
-    locale. Source-scan (conventions du lot 1)."""
-    source = inspect.getsource(poc.ChatPoc._send)
-    assert "part EN LIGNE" in source or "EN LIGNE" in source, (
-        "l'avertissement doit dire que l'image part en ligne"
-    )
-    assert "MODEL_CLOUD" in source, "vision cloud = modèle vision de l'API"
-    assert "chat_mistral_vision" in source, "backend multimodal dédié"
-    assert "analyse LOCALE avec" in source, "refus = analyse locale"
+    """S7 repris par S1 : en mode CLOUD, une image jointe ne part en ligne
+    QU'après validation ; S1 remplace la popup par un bloc INLINE. La
+    vision cloud reste branchée sur chat_mistral_vision (source-scan)."""
+    dispatch_source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert "MODEL_CLOUD" in dispatch_source, "vision cloud = modèle vision de l'API"
+    assert "chat_mistral_vision" in dispatch_source, "backend multimodal dédié"
+    assert "analyse LOCALE avec" in dispatch_source, "Rester local = analyse locale"
 
 
 def test_send_vision_translation_relay_only_local():
     """S7 : le relais de traduction local ne s'applique qu'à la vision
     LOCALE (moondream répond en anglais) ; la vision cloud répond déjà
     en français, pas de relais."""
-    source = inspect.getsource(poc.ChatPoc._send)
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert (
         'if reply_text and images and backend == "ollama":' in source
     ), "le relais de traduction doit être conditionné au backend local"
@@ -1191,7 +1188,7 @@ def test_send_vision_translation_relay_only_local():
 def test_empty_reply_notice_cloud_vision_is_generic():
     """QA S7 : réponse vide en vision CLOUD = message générique (le
     message image parle du « modèle vision local », faux en cloud)."""
-    source = inspect.getsource(poc.ChatPoc._send)
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
     assert 'empty_reply_notice(bool(images) and backend == "ollama")' in source
 
 
@@ -1222,3 +1219,72 @@ def test_attach_image_message_is_mode_aware():
         "en mode CLOUD le message annonce la validation explicite"
     )
     assert 'self.backend != "ollama"' in source, "le message suit le mode actif"
+
+
+# --- V1.3 S1 (décision Germain 31/12) : validation inline dans la conversation ---
+
+
+def test_online_elements_summary_lists_each_element():
+    """S1 : la fonction pure liste les éléments qui partent en ligne :
+    images (par nom) et texte joint (sélection ou fichier, avec sa
+    taille). Liste vide = message texte seul, pas de bloc."""
+    assert poc.online_elements_summary([], 0) == [], "rien à valider"
+    lines = poc.online_elements_summary(["capture.png", "photo.jpg"], 1200)
+    assert lines[0] == "🖼️ image(s) jointe(s) : capture.png, photo.jpg"
+    assert "1200 caractères" in lines[1]
+    assert "sélection ou fichier" in lines[1], (
+        "le texte joint est décrit sans distinction sélection/fichier"
+    )
+
+
+def test_send_uses_inline_validation_for_online_elements():
+    """S1 : en mode CLOUD, un message AVEC éléments joints (image,
+    sélection, fichier) passe par le bloc inline, PAS par une popup :
+    _send ne contient plus de ask_yesno."""
+    send_source = inspect.getsource(poc.ChatPoc._send)
+    assert "online_elements_summary" in send_source, (
+        "_send calcule les éléments qui vont partir en ligne"
+    )
+    assert "_show_inline_validation" in send_source, "bloc inline en cas d'élément"
+    assert "_dispatch_send" in send_source, "l'envoi réel est séparé"
+    assert "_ask_yesno" not in send_source, (
+        "S1 : plus de popup modale pour la validation d'envoi"
+    )
+
+
+def test_inline_block_has_two_buttons_in_the_flow():
+    """S1 : le bloc inline vit DANS la conversation (window_create), avec
+    les deux boutons Envoyer en ligne / Rester local, et la résolution
+    déclenche l'envoi réel."""
+    source = inspect.getsource(poc.ChatPoc._show_inline_validation)
+    assert "window_create" in source, "boutons intégrés au fil de la conversation"
+    assert "Envoyer en ligne" in source and "Rester local" in source
+    assert "partir EN LIGNE" in source, "l'alerte dit ce qui part"
+    resolve = inspect.getsource(poc.ChatPoc._resolve_inline_validation)
+    assert 'self._resolve_inline_validation(user_text, "mistral")' in source, (
+        "Envoyer en ligne → résolution cloud"
+    )
+    assert 'self._resolve_inline_validation(user_text, "ollama")' in source, (
+        "Rester local → résolution locale"
+    )
+    assert "self._dispatch_send(user_text, backend)" in resolve, (
+        "la résolution déclenche l'envoi réel avec le backend choisi"
+    )
+
+
+def test_send_plain_text_cloud_has_no_block():
+    """S1 : un message texte SANS élément joint part directement en
+    CLOUD (rappel habituel, pas de bloc inline)."""
+    send_source = inspect.getsource(poc.ChatPoc._send)
+    assert 'if self.backend == "mistral" and elements:' in send_source, (
+        "le bloc n'apparaît que si des éléments doivent partir en ligne"
+    )
+
+
+def test_cancel_inline_validation_on_new_send():
+    """S1 : un nouvel envoi pendant qu'un bloc attend annule l'ancien
+    bloc (les widgets sont détruits, l'annulation est notée)."""
+    send_source = inspect.getsource(poc.ChatPoc._send)
+    assert "_cancel_inline_validation()" in send_source
+    cancel = inspect.getsource(poc.ChatPoc._cancel_inline_validation)
+    assert "bar.destroy()" in cancel, "le bloc ne reste pas cliquable"
