@@ -645,8 +645,9 @@ def test_send_handles_empty_reply():
 
 def test_app_name_and_version():
     """Retour terrain : l'app ne s'appelle plus MistralDePoche-POC.
-    Le titre de la fenetre doit porter le nom et la version."""
-    assert poc.APP_VERSION == "1.1"
+    Le titre de la fenetre doit porter le nom et la version (alignée sur
+    la release v1.3.1 : le titre était resté bloqué à V1.1)."""
+    assert poc.APP_VERSION == "1.3.1"
     source = inspect.getsource(poc.ChatPoc._build_ui)
     assert 'f"MistralDePoche V{APP_VERSION}"' in source, (
         "le titre doit afficher MistralDePoche et sa version, sans suffixe POC"
@@ -1732,4 +1733,287 @@ def test_hook_fallback_sets_explicit_argtypes():
     )
     assert args.index("c_void_p") < args.rindex("c_uint32"), (
         "dwThreadId reste un DWORD 32 bits en dernier"
+    )
+
+
+# --- ADR-20 (V1.3.1) : garde mono-instance, décision Germain 31/12 ---
+
+def test_main_second_instance_forwards_and_exits(monkeypatch):
+    """2e lancement : AUCUNE nouvelle fenêtre ; la demande (fichier du
+    clic droit) part dans le relais et l'instance quitte proprement."""
+    monkeypatch.setattr(
+        poc.single_instance, "acquire_instance_lock",
+        lambda: (None, "already-running"),
+    )
+    forwarded = []
+
+    def fake_forward(file_path):
+        forwarded.append(file_path)
+        return True, ""
+
+    monkeypatch.setattr(poc.single_instance, "forward_launch", fake_forward)
+
+    class Boom:
+        def __init__(self, *a, **k):
+            raise AssertionError("2e instance : la fenêtre ne doit jamais être créée")
+
+    monkeypatch.setattr(poc, "ChatPoc", Boom)
+    monkeypatch.setattr(sys, "argv", ["MistralDePoche.exe", "C:\\tmp\\rapport.pdf"])
+    rc = poc.main()
+    assert rc == 0
+    assert forwarded == ["C:\\tmp\\rapport.pdf"], (
+        "le fichier du clic droit doit etre transmis a la fenêtre existante"
+    )
+
+
+def test_main_first_instance_holds_lock_and_clears_stale_relay(monkeypatch):
+    """1er lancement : le verrou est posé, un reste de relais est purgé,
+    et le handle vit aussi longtemps que la fenêtre."""
+    lock = object()
+    monkeypatch.setattr(
+        poc.single_instance, "acquire_instance_lock", lambda: (lock, "")
+    )
+    cleared = []
+    monkeypatch.setattr(
+        poc.single_instance, "clear_relay", lambda: cleared.append(True)
+    )
+    locks_seen = []
+
+    class FakeWindow:
+        def __init__(self, selected_text="", use_hotkey=True):
+            pass
+
+        def _attach_image(self, name, b64):
+            pass
+
+        def _append(self, text, tag=None):
+            pass
+
+        def mainloop(self):
+            locks_seen.append(getattr(self, "_instance_lock", "MANQUANT"))
+
+    monkeypatch.setattr(poc, "ChatPoc", FakeWindow)
+    monkeypatch.setattr(sys, "argv", ["MistralDePoche.exe", "--no-capture"])
+    rc = poc.main()
+    assert rc == 0
+    assert cleared == [True], "le relais hérité doit etre purgé à l'ouverture"
+    assert locks_seen == [lock], (
+        "la fenêtre doit porter le handle du mutex jusqu'à sa fermeture"
+    )
+
+
+def test_poll_relay_forwards_file_to_existing_window(monkeypatch):
+    """Le poll consomme la demande : la fenêtre passe DEVANT puis joint
+    le fichier demandé (même chemin que le bouton « Joindre »)."""
+    calls = []
+
+    class FakeApp:
+        _relay_last_error = ""
+        _poll_relay = poc.ChatPoc._poll_relay
+
+        def _front_window(self):
+            calls.append("front")
+
+        def _attach_file_path(self, path):
+            calls.append(("attach", path))
+
+        def _append(self, text, tag=None):
+            calls.append(("append", text))
+
+        def after(self, ms, fn):
+            calls.append(("after", ms))
+
+    monkeypatch.setattr(
+        poc.single_instance, "consume_relay",
+        lambda: ({"file": "C:\\tmp\\note.txt"}, ""),
+    )
+    app = FakeApp()
+    poc.ChatPoc._poll_relay(app)
+    assert ("attach", "C:\\tmp\\note.txt") in calls, (
+        "le fichier relayé doit etre joint a la fenêtre existante"
+    )
+    assert "front" in calls, "la fenêtre existante doit passer au premier plan"
+    assert calls.index("front") < calls.index(("attach", "C:\\tmp\\note.txt")), (
+        "la fenêtre se montre avant de charger le fichier"
+    )
+
+
+def test_poll_relay_without_request_reschedules_silently(monkeypatch):
+    """Aucune demande : rien d'affiché, le poll se reprogramme."""
+    scheduled = []
+
+    class FakeApp:
+        _relay_last_error = ""
+        _poll_relay = poc.ChatPoc._poll_relay
+
+        def _front_window(self):
+            raise AssertionError("rien a mettre devant sans demande")
+
+        def _attach_file_path(self, path):
+            raise AssertionError("rien a joindre sans demande")
+
+        def _append(self, text, tag=None):
+            raise AssertionError("rien a afficher sans demande")
+
+        def after(self, ms, fn):
+            scheduled.append((ms, getattr(fn, "__name__", "?")))
+
+    monkeypatch.setattr(
+        poc.single_instance, "consume_relay", lambda: (None, "")
+    )
+    poc.ChatPoc._poll_relay(FakeApp())
+    assert scheduled == [(poc.RELAY_POLL_MS, "_poll_relay")], (
+        "le poll doit se reprogrammer a intervalle constant"
+    )
+
+
+def test_poll_relay_error_displayed_once(monkeypatch):
+    """Erreur de relais : affichée une seule fois par erreur identique,
+    pas un message par poll de 500 ms."""
+    messages = []
+
+    class FakeApp:
+        _relay_last_error = ""
+        _poll_relay = poc.ChatPoc._poll_relay
+
+        def _front_window(self):
+            pass
+
+        def _attach_file_path(self, path):
+            pass
+
+        def _append(self, text, tag=None):
+            messages.append(text)
+
+        def after(self, ms, fn):
+            pass
+
+    monkeypatch.setattr(
+        poc.single_instance, "consume_relay",
+        lambda: (None, "relais non supprimé : verrouillé"),
+    )
+    app = FakeApp()
+    poc.ChatPoc._poll_relay(app)
+    poc.ChatPoc._poll_relay(app)
+    poc.ChatPoc._poll_relay(app)
+    assert len(messages) == 1, (
+        "la même erreur de relais ne doit pas etre reaffichee a chaque poll"
+    )
+    monkeypatch.setattr(
+        poc.single_instance, "consume_relay",
+        lambda: (None, "relais illisible : autre cause"),
+    )
+    poc.ChatPoc._poll_relay(app)
+    assert len(messages) == 2, "une NOUVELLE erreur doit par contre s'afficher"
+
+
+def test_poll_relay_scheduled_from_init():
+    """La fenêtre qui tient le verrou démarre le poll dès sa création."""
+    source = inspect.getsource(poc.ChatPoc.__init__)
+    assert "self.after(RELAY_POLL_MS, self._poll_relay)" in source, (
+        "le poll du relais doit etre programmé a l'ouverture de la fenêtre"
+    )
+
+
+def test_attach_file_path_replaces_context(tmp_path):
+    """Relais = clic droit sur une app ouverte : le fichier REMPLACE le
+    contexte courant (décision Germain 31/12), question par défaut prete."""
+    doc = tmp_path / "note.txt"
+    doc.write_text("CONTENU DU FICHIER RELAYE", encoding="utf-8")
+    inserted = []
+    packed = []
+    contexts = []
+    appended = []
+
+    class FakeEntry:
+        def get(self, start, end):
+            return "\n"
+
+        def insert(self, index, text):
+            inserted.append(text)
+
+    class FakeFrame:
+        def pack(self, **kwargs):
+            packed.append(True)
+
+    class FakeApp:
+        entry = FakeEntry()
+        ctx_frame = FakeFrame()
+        selected_text = "ANCIEN CONTEXTE"
+
+        def _set_context(self, text):
+            contexts.append(text)
+
+        def _append(self, text, tag=None):
+            appended.append(text)
+
+    app = FakeApp()
+    poc.ChatPoc._attach_file_path(app, str(doc))
+    assert app.selected_text == "CONTENU DU FICHIER RELAYE", (
+        "le fichier relayé remplace le contexte courant"
+    )
+    assert packed and contexts == ["CONTENU DU FICHIER RELAYE"]
+    assert appended and "note.txt" in appended[0] and "25 car." in appended[0], (
+        "le message de joint doit nommer le fichier et sa taille"
+    )
+    assert inserted and "Voici le contenu de ce fichier" in inserted[0]
+
+
+def test_attach_file_path_image_branch(monkeypatch):
+    """Un fichier image relayé prend le chemin image (jamais du texte)."""
+    attached = []
+    appended = []
+
+    class FakeApp:
+        selected_text = "ANCIEN"
+
+        def _attach_image(self, name, b64):
+            attached.append((name, b64))
+
+        def _append(self, text, tag=None):
+            appended.append(text)
+
+    monkeypatch.setattr(poc, "read_image_b64", lambda path: ("abc123", ""))
+    app = FakeApp()
+    poc.ChatPoc._attach_file_path(app, "C:/tmp/capture.png")
+    assert attached == [("capture.png", "abc123")], (
+        "l'image relayée doit etre jointe comme le bouton « Coller une image »"
+    )
+    assert app.selected_text == "ANCIEN", "une image ne touche pas le contexte texte"
+    assert not appended or all("Fichier joint" not in t for t in appended)
+
+
+def test_attach_file_path_error_keeps_context(monkeypatch):
+    """Fichier relayé illisible : l'erreur est affichée dans la
+    conversation (jamais de repli silencieux), le contexte est conservé."""
+    messages = []
+
+    class FakeApp:
+        selected_text = "ANCIEN CONTEXTE"
+
+        def _append(self, text, tag=None):
+            messages.append((text, tag))
+
+    monkeypatch.setattr(
+        poc, "read_file_text", lambda path, max_chars=60000: ("", "accès refusé")
+    )
+    app = FakeApp()
+    poc.ChatPoc._attach_file_path(app, "C:\\tmp\\verrouillé.txt")
+    assert app.selected_text == "ANCIEN CONTEXTE", (
+        "un fichier non lu ne doit pas ecraser le contexte courant"
+    )
+    assert messages and "accès refusé" in messages[0][0], (
+        "l'erreur de lecture doit etre affichée dans la conversation"
+    )
+
+
+def test_attach_file_dialog_delegates_to_shared_path():
+    """Le bouton « Joindre » et le relais mono-instance partagent le même
+    chemin de code (pas deux logiques de joint divergentes)."""
+    source = inspect.getsource(poc.ChatPoc._attach_file)
+    assert "self._attach_file_path(path)" in source, (
+        "le dialogue doit deleguer au chemin partage"
+    )
+    assert "self._front_window()" in source, (
+        "le dialogue remet la fenêtre devant apres le choix"
     )
