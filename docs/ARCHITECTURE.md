@@ -279,6 +279,33 @@ explicite, persisté dans config.json).
   l'utilisateur croyait discuter son fichier alors que le modèle
   recevait le presse-papiers, cause possible du « pdf non vu » en cloud).
 
+### ADR-17 : le contexte joint voyage dans le dernier message user
+- Décision (retour terrain 31/12, reproduit et prouvé par test API
+  direct) : le contexte (sélection ou fichier joint) est placé dans le
+  DERNIER message user de la requête, refusionné à CHAQUE envoi tant
+  que le joint est actif (selected_text). L'historique ne stocke que
+  la question nue.
+- Historique du problème : ( 1 ) retour terrain n°7 : un 2e message
+  system séparé est ignoré par l'API → le contexte était perdu ; fix :
+  fusion dans le PREMIER message system. ( 2 ) retour terrain 31/12 :
+  mistral-small-latest IGNORE le contexte long du message system dès
+  que l'historique n'est pas vide. Preuves curl live avec le payload
+  exact de l'app : 6271 car. de pdf dans le system + historique de
+  smalltalk → le modèle répond « partagez le contenu » ; même contexte
+  dans le system à historique vide → il discute le contenu ; contexte
+  déplacé dans le dernier message user → il discute le contenu dans
+  TOUS les cas, y compris après un échange de refus antérieur dans
+  l'historique. C'est exactement le symptôme terrain : pdf « invisible »
+  au 1er démarrage (16 messages d'historique), OK au 2e (historique
+  vide), trace debug « contexte=6271 car. » prouvant que le contenu
+  avait bien été envoyé.
+- Conséquence : coût inchangé (le contexte partait déjà à chaque
+  requête via le system) ; les questions de suite reçoivent aussi le
+  contexte (selected_text persiste jusqu'à 🧹 ou nouveau joint).
+- Alternative écartée : garder la fusion system ET dupliquer dans le
+  dernier message user (écartée : double coût de tokens pour un même
+  résultat).
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

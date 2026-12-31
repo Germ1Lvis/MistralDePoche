@@ -30,16 +30,24 @@ def test_build_messages_with_selection_and_history():
     ]
     messages = build_messages("mon texte sélectionné", history, "Q2")
     assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
-    assert "mon texte sélectionné" in messages[0]["content"]
-    assert SYSTEM_PROMPT in messages[0]["content"], (
-        "le contexte doit etre fusionne dans le system principal"
+    assert messages[0]["content"] == SYSTEM_PROMPT, (
+        "le message system reste le prompt seul : le contexte ne doit plus "
+        "y être fusionné (retour terrain 31/12, le petit modèle l'ignore "
+        "dès qu'il y a de l'historique)"
     )
-    assert messages[-1] == {"role": "user", "content": "Q2"}
+    assert "mon texte sélectionné" in messages[-1]["content"], (
+        "le contexte voyage dans le DERNIER message user"
+    )
+    assert messages[-1]["content"].startswith("Q2"), (
+        "la question de l'utilisateur reste en tête du message"
+    )
 
 
 def test_build_messages_single_system_message():
     """Regression (retour terrain n°7) : un 2e message system est ignore par
-    l'API Mistral, le contexte (fichier joint) etait perdu."""
+    l'API Mistral, le contexte (fichier joint) etait perdu. Le contexte
+    voyage maintenant dans le dernier message user (retour terrain 31/12),
+    mais la regle « un seul message system » reste vraie."""
     history = [
         {"role": "user", "content": "Q1"},
         {"role": "assistant", "content": "R1"},
@@ -48,8 +56,34 @@ def test_build_messages_single_system_message():
     assert [m["role"] for m in messages].count("system") == 1, (
         "un seul message system doit etre envoye"
     )
-    assert "CONTENU DU FICHIER JOINT" in messages[0]["content"], (
+    assert "CONTENU DU FICHIER JOINT" in messages[-1]["content"], (
         "le modele doit voir le contenu du fichier joint"
+    )
+
+
+def test_build_messages_context_rides_last_user_message():
+    """Retour terrain 31/12 (pdf « invisible » en cloud, reproduit au
+    1er demarrage puis OK au 2e) : mistral-small-latest IGNORE le contexte
+    long fusionne dans le message system des que l'historique n'est pas
+    vide. Preuve par test API direct : refus « je ne peux pas analyser un
+    fichier sans son contenu » avec 6271 car. dans le system et de
+    l'historique ; meme contexte place dans le dernier message user :
+    le modele discute le contenu, meme apres un refus antérieur dans
+    l'historique. Le contexte voyage donc dans le dernier message user."""
+    history = [
+        {"role": "user", "content": "Voici le contenu de ce fichier. Peux-tu m'en discuter ?"},
+        {"role": "assistant", "content": "Je ne peux pas analyser un fichier sans son contenu."},
+    ]
+    messages = build_messages("CONTENU DU FICHIER JOINT", history, "Et maintenant ?")
+    assert "CONTENU DU FICHIER JOINT" in messages[-1]["content"], (
+        "le contexte doit être dans le DERNIER message user"
+    )
+    assert "CONTENU DU FICHIER JOINT" not in messages[0]["content"], (
+        "le contexte ne doit plus être enterré dans le system : le petit "
+        "modèle l'ignore dès qu'il y a de l'historique"
+    )
+    assert messages[-1]["content"].startswith("Et maintenant ?"), (
+        "la question de l'utilisateur reste en tête du message"
     )
 
 

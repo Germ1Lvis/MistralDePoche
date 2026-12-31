@@ -294,10 +294,21 @@ def build_messages(
 ) -> list:
     """Construit la liste de messages envoyée au backend.
 
-    Important : le contexte (sélection ou fichier joint) est FUSIONNÉ dans
-    le message system principal. L'API Mistral n'honore pas un deuxième
-    message "system" séparé : le contexte serait silencieusement perdu et
-    le modèle répondrait comme s'il n'avait rien reçu (retour terrain n°7).
+    Important (retour terrain 31/12, prouvé par test API direct) : le
+    contexte (sélection ou fichier joint) voyage dans le DERNIER message
+    user, PAS dans le message system. Deux pièges successifs : ( 1 )
+    l'API Mistral n'honore pas un deuxième message "system" séparé, le
+    contexte était perdu (retour terrain n°7) ; ( 2 ) fusionné dans le
+    PREMIER message system, mistral-small-latest l'ignore dès que
+    l'historique n'est pas vide : le pdf joint était « invisible »
+    après quelques échanges (refus « je ne peux pas analyser un
+    fichier sans son contenu » avec 6271 car. dans le system et
+    16 messages d'historique ; même payload à historique vide : OK).
+    Dans le dernier message user, le contexte est lu dans tous les cas,
+    même après un refus antérieur dans l'historique. L'historique ne
+    stocke que la question nue : le contexte est refusionné à CHAQUE
+    envoi tant qu'un joint est actif (selected_text), donc les
+    questions de suivi le reçoivent aussi.
 
     system_prompt : prompt actif (S5, ADR-10), défaut SYSTEM_PROMPT.
 
@@ -306,14 +317,15 @@ def build_messages(
     partent jamais vers le cloud (voir backends.strip_images).
     """
     system = system_prompt or SYSTEM_PROMPT
-    if selected_text:
-        system += (
-            "\n\nTexte joint par l'utilisateur (contexte de la discussion) :\n"
-            f'"""\n{selected_text}\n"""'
-        )
     messages = [{"role": "system", "content": system}]
     messages.extend(history)
-    user_message = {"role": "user", "content": user_text}
+    user_content = user_text
+    if selected_text:
+        user_content += (
+            "\n\nTexte joint par l'utilisateur (contenu du fichier ou sélection) :\n"
+            f'"""\n{selected_text}\n"""'
+        )
+    user_message = {"role": "user", "content": user_content}
     if images:
         user_message["images"] = list(images)
     messages.append(user_message)
