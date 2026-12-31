@@ -122,13 +122,21 @@ def test_directory_writable_probe(tmp_path, monkeypatch):
 
 # --- V1.3 S4 (décision Germain 31/12) : fichiers cachés Windows ---
 
-def test_set_hidden_is_silent_off_windows(tmp_path):
-    """S4 : hors Windows (harnais Linux), set_hidden ne fait rien et ne
-    lève jamais ; cacher est un confort, pas une cause d'erreur."""
+def test_set_hidden_behaves_per_platform(tmp_path):
+    """S4 : set_hidden ne lève jamais et ne corrompt pas le fichier.
+    Le comportement attendu dépend de l'OS du runner : harnais local
+    (Linux) = ne fait rien (False) ; CI windows-latest = l'attribut
+    caché se pose réellement (True). Incident run CI #69/#70 : ce test
+    affirmait False en dur, vrai seulement hors Windows."""
+    import os
+
     target = tmp_path / "config.json"
     target.write_text("{}", encoding="utf-8")
     result = config.set_hidden(target)
-    assert result is False, "hors Windows : pas d'attribut, pas d'erreur"
+    if os.name == "nt":
+        assert result is True, "sur Windows l'attribut caché doit être posé"
+    else:
+        assert result is False, "hors Windows : pas d'attribut, pas d'erreur"
     assert target.read_text(encoding="utf-8") == "{}", "le fichier est intact"
 
 
