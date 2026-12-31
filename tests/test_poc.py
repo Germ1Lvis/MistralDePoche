@@ -1359,3 +1359,31 @@ def test_cloud_reply_displays_remaining_quota():
     assert "quota_out=quota" in dispatch_source, (
         "les deux chemins cloud (chat et vision) remplissent le quota"
     )
+
+
+def test_app_files_are_hidden_after_writes():
+    """S4 : debug.log et error.log deviennent cachés à chaque écriture
+    (mémoïsé), config.json au démarrage s'il existait déjà."""
+    import inspect
+
+    trace_source = inspect.getsource(poc._debug_trace)
+    assert "_ensure_hidden(path)" in trace_source, "debug.log caché à l'écriture"
+    log_source = inspect.getsource(poc.log_exception)
+    assert "_ensure_hidden(path)" in log_source, "error.log caché à l'écriture"
+    ensure_source = inspect.getsource(poc._ensure_hidden)
+    assert "_hidden_files" in ensure_source, "mémoïsation : un essai par session"
+    assert "set_hidden(path)" in ensure_source, "délègue à config.set_hidden"
+
+
+def test_startup_hides_preexisting_files():
+    """S4 : au démarrage, les fichiers créés par une version antérieure
+    (config.json, debug.log) deviennent cachés, SANS en créer de nouveaux."""
+    import inspect
+
+    main_source = inspect.getsource(poc.main)
+    assert "config_path()" in main_source and "_debug_log_path()" in main_source
+    assert "_ensure_hidden(startup_path)" in main_source
+    assert "is_file()" in main_source, "aucun fichier n'est créé au démarrage"
+    assert "_error_log_path()" not in main_source, (
+        "error.log n'est pas créé au démarrage : caché à sa première écriture"
+    )

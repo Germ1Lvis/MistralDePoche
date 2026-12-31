@@ -85,6 +85,7 @@ Configuration (`config.json`, créé au premier lancement) :
 - En exe : à côté de `MistralDePoche.exe` (esprit portable, clé USB friendly).
 - Si le dossier de l'exe n'est pas inscriptible (ex : `Program Files`) et qu'aucune config n'y existe déjà : repli vers `%APPDATA%\MistralDePoche\config.json`, puis le dossier utilisateur.
 - Une `config.json` déjà présente à côté de l'exe est toujours lue, même si le dossier est en lecture seule.
+- **Fichiers cachés (V1.3)** : `config.json`, `MistralDePoche.debug.log` et `MistralDePoche.error.log` portent l'attribut caché Windows (FILE_ATTRIBUTE_HIDDEN) : ils ne s'affichent pas dans l'Explorateur par défaut (les afficher via Affichage > Éléments masqués). Les fichiers créés par une version antérieure deviennent cachés au démarrage suivant.
 - Absente ? Les défauts ci-dessous s'appliquent, rien à faire.
 - En script (repo cloné) : à la racine du projet.
 

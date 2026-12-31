@@ -211,6 +211,21 @@ explicite, persisté dans config.json).
 - Alternative écartée : requête dédiée de sonde (écartée : consomme
   du quota pour afficher le quota).
 
+### ADR-15 : fichiers de l'appli cachés sous Windows (V1.3 S4)
+- Décision : `config.json`, `MistralDePoche.debug.log` et
+  `MistralDePoche.error.log` portent l'attribut caché Windows
+  (`FILE_ATTRIBUTE_HIDDEN` via `SetFileAttributesW`, prototypes
+  ctypes posés explicitement). Application : à chaque écriture
+  (mémoïsée : un essai par fichier et par session) et au démarrage
+  pour les fichiers créés par une version antérieure (sans en créer
+  de nouveaux). `set_hidden` est silencieux hors Windows ou en cas
+  d'échec : cacher est un confort, jamais une cause d'erreur.
+- Justification : demande Germain (backlog V1.3 validé) : le dossier
+  de l'exe reste propre dans l'Explorateur ; les fichiers restent
+  accessibles (Affichage > Éléments masqués).
+- Alternative écartée : déplacer les logs en %APPDATA% (écartée : le
+  principe du lot 1 est que tout vit à côté de l'exe, transportable).
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

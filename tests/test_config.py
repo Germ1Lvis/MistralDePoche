@@ -118,3 +118,36 @@ def test_directory_writable_probe(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "write_text", fail)
     assert config._directory_writable(tmp_path) is False
+
+
+# --- V1.3 S4 (décision Germain 31/12) : fichiers cachés Windows ---
+
+def test_set_hidden_is_silent_off_windows(tmp_path):
+    """S4 : hors Windows (harnais Linux), set_hidden ne fait rien et ne
+    lève jamais ; cacher est un confort, pas une cause d'erreur."""
+    target = tmp_path / "config.json"
+    target.write_text("{}", encoding="utf-8")
+    result = config.set_hidden(target)
+    assert result is False, "hors Windows : pas d'attribut, pas d'erreur"
+    assert target.read_text(encoding="utf-8") == "{}", "le fichier est intact"
+
+
+def test_set_hidden_prototypes_are_explicit():
+    """S4 : prototypes ctypes posés explicitement (convention du projet,
+    SetFileAttributesW : BOOL = c_int, DWORD = c_uint32)."""
+    import inspect
+
+    source = inspect.getsource(config.set_hidden)
+    assert "os.name != \"nt\"" in source, "garde Windows explicite"
+    assert "SetFileAttributesW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]" in source
+    assert "SetFileAttributesW.restype = ctypes.c_int" in source
+    assert "FILE_ATTRIBUTE_HIDDEN = 0x2" in source
+    assert "except Exception" in source, "un échec de cache n'est jamais une erreur"
+
+
+def test_save_config_hides_config_file(tmp_path, monkeypatch):
+    """S4 : chaque écriture de config.json pose l'attribut caché."""
+    import inspect
+
+    source = inspect.getsource(config.save_config)
+    assert "set_hidden(path)" in source, "config.json devient caché à l'écriture"

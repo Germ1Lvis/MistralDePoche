@@ -43,7 +43,9 @@ from mistraldepoche import ollama_setup
 from mistraldepoche.backends import chat, chat_mistral_vision, chat_ollama
 from mistraldepoche import capture as capture_mod
 from mistraldepoche.capture import IS_WINDOWS, clipboard_text, context_prompt, get_selected_text
-from mistraldepoche.config import load_config, mistral_api_key, resolve_backend, save_config
+from mistraldepoche.config import (
+    config_path, load_config, mistral_api_key, resolve_backend, save_config, set_hidden,
+)
 from mistraldepoche.ollama_models import fetch_installed_models
 from mistraldepoche import system_info
 
@@ -627,6 +629,21 @@ def start_global_hotkey(app):
     return state
 
 
+_hidden_files = set()
+
+
+def _ensure_hidden(path) -> None:
+    """S4 (V1.3, décision Germain 31/12) : pose l'attribut caché Windows
+    sur nos fichiers (config.json, debug.log, error.log) pour ne pas
+    encombrer le dossier de l'exe dans l'Explorateur. Mémoïsé : un seul
+    essai par fichier et par session, même en cas d'échec (cosmétique,
+    jamais une cause d'erreur)."""
+    if path in _hidden_files:
+        return
+    _hidden_files.add(path)
+    set_hidden(path)
+
+
 def _debug_log_path() -> Path:
     """Log de débogage (retour terrain 29/12) : suit chaque étape de la
     capture (raccourci, presse-papiers, Ctrl+C simulé) pour diagnostiquer
@@ -644,8 +661,10 @@ def _debug_log_path() -> Path:
 
 def _debug_trace(message: str) -> None:
     try:
-        with open(_debug_log_path(), "a", encoding="utf-8") as f:
+        path = _debug_log_path()
+        with open(path, "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+        _ensure_hidden(path)
     except OSError:
         pass
 
@@ -686,6 +705,7 @@ def log_exception(exc_type, exc, tb) -> None:
         with open(path, "a", encoding="utf-8") as f:
             f.write("".join(traceback.format_exception(exc_type, exc, tb)))
             f.write("\n")
+        _ensure_hidden(path)
     except OSError:
         pass
     if getattr(sys, "frozen", False):
@@ -2114,6 +2134,13 @@ class ChatPoc(tk.Tk):
 
 def main() -> int:
     _install_error_logging()
+    # S4 (V1.3) : les fichiers créés avant cette version deviennent cachés
+    # au démarrage (config.json, debug.log) ; error.log le sera à sa
+    # première écriture. Pas de création de fichier ici : on ne cache que
+    # ce qui existe déjà.
+    for startup_path in (config_path(), _debug_log_path()):
+        if startup_path.is_file():
+            _ensure_hidden(startup_path)
     parser = argparse.ArgumentParser(
         description="MistralDePoche : discute avec Mistral du texte sélectionné."
     )

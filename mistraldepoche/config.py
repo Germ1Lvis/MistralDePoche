@@ -99,6 +99,29 @@ def save_config(config: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(merged, f, indent=2, ensure_ascii=False)
+    # S4 (V1.3) : config.json ne doit pas encombrer le dossier de l'exe.
+    set_hidden(path)
+
+
+def set_hidden(path) -> bool:
+    """S4 (V1.3, décision Germain 31/12) : pose l'attribut caché Windows
+    (FILE_ATTRIBUTE_HIDDEN) sur un fichier : config.json et les logs
+    ne doivent pas encombrer le dossier de l'exe dans l'Explorateur.
+    Silencieux hors Windows ou en cas d'échec : cacher est un confort,
+    jamais une cause d'erreur. Prototypes posés explicitement
+    (convention du projet : BOOL = c_int, DWORD = c_uint32)."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        SetFileAttributesW = ctypes.windll.kernel32.SetFileAttributesW
+        SetFileAttributesW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
+        SetFileAttributesW.restype = ctypes.c_int
+        FILE_ATTRIBUTE_HIDDEN = 0x2
+        return bool(SetFileAttributesW(str(path), FILE_ATTRIBUTE_HIDDEN))
+    except Exception:
+        return False
 
 
 def resolve_backend(config: dict) -> str:
