@@ -1345,3 +1345,17 @@ def test_update_worker_guards_panel_and_reports_failures():
     assert "failed.append(name)" in panel_source, "les échecs sont collectés"
     assert "Échec de la mise à jour" in panel_source, "les échecs sont affichés"
     assert "refresh_models()" in panel_source, "la liste est rafraîchie à la fin"
+
+
+def test_cloud_reply_displays_remaining_quota():
+    """S3 : après chaque réponse CLOUD, la conversation affiche la ligne
+    « Quota API restant » (requêtes et/ou tokens), lue dans les en-têtes
+    x-ratelimit-remaining-* ; jamais en LOCAL."""
+    dispatch_source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert 'if backend == "mistral" and quota:' in dispatch_source, (
+        "la ligne n'apparaît qu'en CLOUD, et seulement si l'API a répondu"
+    )
+    assert "Quota API restant" in dispatch_source, "la ligne de quota existe"
+    assert "quota_out=quota" in dispatch_source, (
+        "les deux chemins cloud (chat et vision) remplissent le quota"
+    )

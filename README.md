@@ -109,7 +109,7 @@ Configuration (`config.json`, créé au premier lancement) :
 - **LOCAL est le backend par défaut** : l'app discute via Ollama, rien ne part en ligne.
 - Deux boutons en haut de fenêtre : **🖥️ LOCAL** / **☁️ CLOUD** (grisé tant qu'aucune clé API n'est définie). Le clic bascule et **persiste le choix** dans `config.json`.
 - Chaque réponse est précédée d'une ligne meta : `→ 🖥️ LOCAL · gemma3:1b (Ollama)` ou `→ ☁️ CLOUD · mistral-small-latest (API Mistral)`.
-- Chaque requête envoyée en CLOUD affiche le rappel « vos requêtes partent en ligne » (y compris si l'app démarre directement en CLOUD). **Validation inline** : tout élément joint qui va partir en ligne (image, sélection, fichier) fait apparaître un bloc dans la conversation, au moment de l'envoi : « ☁️ Envoyer en ligne » ou « 🖥️ Rester local ». Un message texte seul part directement, avec le rappel.
+- Chaque requête envoyée en CLOUD affiche le rappel « vos requêtes partent en ligne » (y compris si l'app démarre directement en CLOUD). Après chaque réponse cloud, la ligne **« 📊 Quota API restant »** affiche les requêtes et tokens restants, lus dans les en-têtes `x-ratelimit-remaining-*` de la réponse (l'API Mistral n'a pas d'endpoint dédié pour le quota). **Validation inline** : tout élément joint qui va partir en ligne (image, sélection, fichier) fait apparaître un bloc dans la conversation, au moment de l'envoi : « ☁️ Envoyer en ligne » ou « 🖥️ Rester local ». Un message texte seul part directement, avec le rappel.
 - `"backend": "auto"` reste possible (cloud dès qu'une clé est présente) en l'écrivant dans `config.json`.
 - `"backend": "mistral"` / `"backend": "ollama"` → force le mode.
 

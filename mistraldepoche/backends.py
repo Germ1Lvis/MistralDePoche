@@ -44,6 +44,29 @@ def strip_images(messages: list) -> list:
     ]
 
 
+def extract_quota(headers) -> dict:
+    """S3 (V1.3, décision Germain 31/12) : quota restant de l'API Mistral,
+    lu dans les en-têtes x-ratelimit-remaining-* de la réponse.
+
+    L'API n'expose pas d'endpoint dédié au quota : la limite restante
+    voyage dans les en-têtes de CHAQUE réponse (requests et tokens).
+    Retourne un dict {'requests': int, 'tokens': int} pour les en-têtes
+    présents et lisibles ; absents ou illisibles = clés omises."""
+    quota = {}
+    for header, label in (
+        ("x-ratelimit-remaining-requests", "requests"),
+        ("x-ratelimit-remaining-tokens", "tokens"),
+    ):
+        value = headers.get(header)
+        if value is None:
+            continue
+        try:
+            quota[label] = int(value)
+        except (TypeError, ValueError):
+            continue
+    return quota
+
+
 def _post_stream(url: str, headers: dict, payload: dict, timeout: Timeout = None):
     try:
         response = requests.post(url, headers=headers, json=payload, stream=True, timeout=timeout)
@@ -63,8 +86,13 @@ def chat_mistral(
     temperature: Optional[float] = None,
     on_chunk: Optional[Callable[[str], None]] = None,
     timeout: Timeout = 120.0,
+    quota_out: Optional[dict] = None,
 ) -> str:
-    """Discussion avec l'API Mistral (compatible OpenAI, streaming SSE)."""
+    """Discussion avec l'API Mistral (compatible OpenAI, streaming SSE).
+
+    S3 (V1.3) : si quota_out est fourni, il reçoit le quota restant lu
+    dans les en-têtes x-ratelimit-remaining-* de la réponse (les
+    en-têtes arrivent avant le corps en streaming)."""
     api_key = mistral_api_key(config)
     if not api_key:
         raise BackendError(
@@ -82,6 +110,8 @@ def chat_mistral(
         payload=payload,
         timeout=timeout,
     )
+    if quota_out is not None:
+        quota_out.update(extract_quota(response.headers))
 
     full = []
     for line in response.iter_lines(decode_unicode=True):
@@ -113,6 +143,7 @@ def chat_mistral_vision(
     images_b64: list,
     temperature: Optional[float] = None,
     timeout: Timeout = 120.0,
+    quota_out: Optional[dict] = None,
 ) -> str:
     """Analyse d'image via l'API Mistral (S7, décision Germain 31/12).
 
@@ -160,6 +191,8 @@ def chat_mistral_vision(
         raise BackendError(
             f"L'API Mistral a répondu {response.status_code} : {response.text[:500]}"
         )
+    if quota_out is not None:
+        quota_out.update(extract_quota(response.headers))
     try:
         data = response.json()
     except ValueError as exc:
@@ -218,9 +251,10 @@ def chat(
     messages: list,
     temperature: Optional[float] = None,
     on_chunk: Optional[Callable[[str], None]] = None,
+    quota_out: Optional[dict] = None,
 ) -> str:
     if backend == "mistral":
-        return chat_mistral(config, model, messages, temperature, on_chunk)
+        return chat_mistral(config, model, messages, temperature, on_chunk, quota_out=quota_out)
     if backend == "ollama":
         return chat_ollama(config, model, messages, temperature, on_chunk)
     raise BackendError(f"Backend inconnu : {backend!r}")

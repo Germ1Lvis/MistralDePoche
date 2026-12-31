@@ -195,6 +195,22 @@ explicite, persisté dans config.json).
   téléchargements lourds sans contrôle de l'utilisateur, contraire à
   la philosophie « chaque étape demande une validation explicite »).
 
+### ADR-14 : affichage du quota API restant (V1.3 S3)
+- Décision : après chaque réponse CLOUD (chat et vision), la
+  conversation affiche « 📊 Quota API restant : X requête(s),
+  Y token(s) ». La limite restante est lue dans les en-têtes
+  `x-ratelimit-remaining-requests` et `x-ratelimit-remaining-tokens`
+  de CHAQUE réponse : l'API Mistral n'expose pas d'endpoint dédié au
+  quota (vérifié dans sa documentation). Implémentation :
+  `extract_quota(headers)` (backends) remplit un dict passé par le
+  worker (`quota_out`), le fil l'affiche seulement en mode CLOUD.
+  En-têtes absents (proxies, API privée) = pas de ligne, pas d'erreur.
+- Justification : demande Germain (backlog V1.3 validé) : voir le
+  quota sans ouvrir la console Mistral ; lecture gratuite puisque
+  les en-têtes arrivent déjà avec chaque réponse.
+- Alternative écartée : requête dédiée de sonde (écartée : consomme
+  du quota pour afficher le quota).
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

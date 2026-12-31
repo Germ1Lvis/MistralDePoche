@@ -1957,6 +1957,9 @@ class ChatPoc(tk.Tk):
         started = time.time()
 
         first_token = {"seen": False}
+        # S3 (V1.3) : quota API restant, rempli par les backends cloud
+        # depuis les en-têtes x-ratelimit-remaining-* de la réponse.
+        quota = {}
 
         def on_chunk(piece: str):
             if not first_token["seen"]:
@@ -1973,6 +1976,7 @@ class ChatPoc(tk.Tk):
                     reply = chat_mistral_vision(
                         self.config, model, user_text, images,
                         temperature=self.config.get("temperature"),
+                        quota_out=quota,
                     )
                 else:
                     reply = chat(
@@ -1987,6 +1991,7 @@ class ChatPoc(tk.Tk):
                         # moondream n'est pas affichée telle quelle, elle
                         # passe d'abord par le relais de traduction local.
                         on_chunk=None if images else on_chunk,
+                        quota_out=quota,
                     )
             except Exception as exc:
                 # exc est supprime par Python a la fin du bloc except : le
@@ -2040,6 +2045,19 @@ class ChatPoc(tk.Tk):
             if reply_text:
                 self.after(0, lambda: self._append("\n\n", "assistant"))
             self.after(0, lambda: self._append(done, "meta"))
+            if backend == "mistral" and quota:
+                # S3 (V1.3, décision Germain 31/12) : afficher le quota
+                # restant après chaque réponse cloud. L'API n'a pas
+                # d'endpoint dédié : la limite voyage dans les en-têtes
+                # x-ratelimit-remaining-* de chaque réponse. En-tête
+                # absent (proxy, API privée) = pas de ligne.
+                parts = []
+                if "requests" in quota:
+                    parts.append(f"{quota['requests']} requête(s)")
+                if "tokens" in quota:
+                    parts.append(f"{quota['tokens']} token(s)")
+                quota_note = "📊 Quota API restant : " + ", ".join(parts) + "\n\n"
+                self.after(0, lambda: self._append(quota_note, "meta"))
 
         threading.Thread(target=worker, daemon=True).start()
 
