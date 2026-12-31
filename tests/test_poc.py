@@ -378,12 +378,16 @@ def test_new_conversation_clears_everything():
             self.ctx_frame = FakeFrame()
             self.entry = FakeEntry()
             self.images_label = FakeLabel()
+            self.inline_cancelled = False
 
         def _refresh_images_label(self):
             self.images_label.configure(text=f"{len(self.attached_images)} image(s)")
 
         def _append(self, text, tag=None):
             appended.append((text, tag))
+
+        def _cancel_inline_validation(self):
+            self.inline_cancelled = True
 
     app = FakeApp()
     poc.ChatPoc._new_conversation(app)
@@ -395,6 +399,9 @@ def test_new_conversation_clears_everything():
     assert ("1.0", "end") in app.conversation.deleted, "l'affichage doit etre vide"
     assert app.entry.focused, "le curseur doit revenir a la saisie"
     assert any(tag == "meta" for _, tag in appended), "un message meta doit confirmer le flush"
+    assert app.inline_cancelled, (
+        "un bloc de validation inline en attente doit etre annule par le nettoyage"
+    )
 
 
 def test_forget_last_removes_last_exchange():
@@ -1288,3 +1295,13 @@ def test_cancel_inline_validation_on_new_send():
     assert "_cancel_inline_validation()" in send_source
     cancel = inspect.getsource(poc.ChatPoc._cancel_inline_validation)
     assert "bar.destroy()" in cancel, "le bloc ne reste pas cliquable"
+
+
+def test_new_conversation_cancels_pending_inline_validation():
+    """QA S1 : « Nouvelle conversation » annule un bloc inline en attente
+    (sinon le prochain envoi affichait une note d'annulation fantôme
+    alors que le nettoyage avait déjà détruit le bloc)."""
+    source = inspect.getsource(poc.ChatPoc._new_conversation)
+    assert "_cancel_inline_validation()" in source, (
+        "le nettoyage doit passer par l'annulation officielle du bloc"
+    )

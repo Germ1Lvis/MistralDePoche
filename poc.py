@@ -1859,8 +1859,8 @@ class ChatPoc(tk.Tk):
             # ADR-8 (décision Germain 31/12) : le rappel en ligne s'affiche
             # à CHAQUE requête qui part en ligne, y compris quand l'app
             # démarre directement en CLOUD (config persistée) et après un
-            # aller-retour LOCAL/CLOUD. Pour les éléments joints, le bloc
-            # de validation inline EST le rappel.
+            # aller-retour LOCAL/CLOUD, et aussi pour les envois validés
+            # par le bloc inline (image, éléments joints).
             self._append(f"{CLOUD_ONLINE_NOTICE}\n\n", "meta")
         if images and backend == "mistral":
             # Vision cloud (S7) : payload multimodal dédié, pas de relais
@@ -1987,6 +1987,10 @@ class ChatPoc(tk.Tk):
         self.attached_images = []
         self._refresh_images_label()
         self.ctx_frame.pack_forget()
+        # QA S1 : un bloc de validation inline en attente est annulé avec
+        # le reste (sinon le prochain envoi affichait une note d'annulation
+        # fantôme après le nettoyage).
+        self._cancel_inline_validation()
         self.conversation.configure(state="normal")
         self.conversation.delete("1.0", "end")
         self.conversation.configure(state="disabled")
