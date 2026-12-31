@@ -218,20 +218,33 @@ def test_chat_mistral_vision_http_error(monkeypatch):
 # --- V1.3 S3 (décision Germain 31/12) : quota API depuis les en-têtes ---
 
 def test_extract_quota_reads_ratelimit_headers():
-    """S3 : le quota restant se lit dans les en-têtes
-    x-ratelimit-remaining-* (requests et tokens) ; absents ou
-    illisibles = clés omises, jamais d'erreur."""
+    """S3 (retour terrain 31/12) : le quota se lit dans TOUS les en-têtes
+    x-ratelimit-remaining-<suffixe>. Le suffixe (métrique + fenêtre)
+    varie selon le plan : observé en réel = « tokens-minute » ; la doc
+    mentionne aussi per second / per month. La lecture est générique :
+    chaque en-tête lisible devient {'<suffixe>': int} ; illisible =
+    clé omise, jamais d'erreur."""
     headers = {
-        "x-ratelimit-remaining-requests": "41",
-        "x-ratelimit-remaining-tokens": "123456",
+        "x-ratelimit-remaining-tokens-minute": "499979",
+        "x-ratelimit-remaining-requests-minute": "41",
     }
-    assert backends.extract_quota(headers) == {"requests": 41, "tokens": 123456}
+    assert backends.extract_quota(headers) == {
+        "tokens-minute": 499979, "requests-minute": 41,
+    }, "clé = suffixe complet de l'en-tête"
     assert backends.extract_quota({}) == {}, "pas d'en-têtes = dict vide"
-    assert backends.extract_quota({"x-ratelimit-remaining-tokens": "abc"}) == {}, (
-        "valeur illisible = clé omise"
+    assert backends.extract_quota(
+        {"x-ratelimit-remaining-tokens-minute": "abc"}
+    ) == {}, "valeur illisible = clé omise"
+    partial = backends.extract_quota(
+        {"x-ratelimit-remaining-tokens-minute": "7"}
     )
-    partial = backends.extract_quota({"x-ratelimit-remaining-tokens": "7"})
-    assert partial == {"tokens": 7}, "un seul en-tête présent suffit"
+    assert partial == {"tokens-minute": 7}, "un seul en-tête présent suffit"
+    # En-têtes liés au quota mais sans « remaining » : ignorés
+    assert backends.extract_quota({
+        "x-ratelimit-limit-tokens-minute": "500000",
+        "x-ratelimit-tokens-query-cost": "21",
+        "content-type": "application/json",
+    }) == {}, "seuls les en-têtes remaining-* sont lus"
 
 
 def test_chat_mistral_fills_quota_out(monkeypatch):
@@ -245,8 +258,8 @@ def test_chat_mistral_fills_quota_out(monkeypatch):
     def fake_post(url, headers, json, stream, timeout):
         response = FakeResponse(chunks)
         response.headers = {
-            "x-ratelimit-remaining-requests": "12",
-            "x-ratelimit-remaining-tokens": "98765",
+            "x-ratelimit-remaining-requests-minute": "12",
+            "x-ratelimit-remaining-tokens-minute": "98765",
         }
         return response
 
@@ -258,7 +271,7 @@ def test_chat_mistral_fills_quota_out(monkeypatch):
         quota_out=quota,
     )
     assert result == "Ok"
-    assert quota == {"requests": 12, "tokens": 98765}
+    assert quota == {"requests-minute": 12, "tokens-minute": 98765}
 
 
 def test_chat_mistral_vision_fills_quota_out(monkeypatch):
@@ -266,7 +279,7 @@ def test_chat_mistral_vision_fills_quota_out(monkeypatch):
 
     def fake_post(url, headers, json, timeout):
         response = FakeJsonResponse({"choices": [{"message": {"content": "Un chat."}}]})
-        response.headers = {"x-ratelimit-remaining-tokens": "555"}
+        response.headers = {"x-ratelimit-remaining-tokens-minute": "555"}
         return response
 
     monkeypatch.setattr(backends.requests, "post", fake_post)
@@ -277,7 +290,7 @@ def test_chat_mistral_vision_fills_quota_out(monkeypatch):
         quota_out=quota,
     )
     assert result == "Un chat."
-    assert quota == {"tokens": 555}
+    assert quota == {"tokens-minute": 555}
 
 
 def test_chat_dispatcher_passes_quota_to_mistral_only():

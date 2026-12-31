@@ -49,19 +49,21 @@ def extract_quota(headers) -> dict:
     lu dans les en-têtes x-ratelimit-remaining-* de la réponse.
 
     L'API n'expose pas d'endpoint dédié au quota : la limite restante
-    voyage dans les en-têtes de CHAQUE réponse (requests et tokens).
-    Retourne un dict {'requests': int, 'tokens': int} pour les en-têtes
-    présents et lisibles ; absents ou illisibles = clés omises."""
+    voyage dans les en-têtes de CHAQUE réponse (streaming compris).
+    Le suffixe donne la métrique et sa fenêtre, qui varient selon le plan :
+    retour terrain 31/12 = x-ratelimit-remaining-tokens-minute ; d'autres
+    plans ajoutent -second, -month... (doc : « Limits can apply per
+    second, per minute, or per month »). La lecture est donc GÉNÉRIQUE :
+    chaque en-tête x-ratelimit-remaining-<suffixe> lisible devient
+    {'<suffixe>': int} ; absents ou illisibles = clés omises."""
     quota = {}
-    for header, label in (
-        ("x-ratelimit-remaining-requests", "requests"),
-        ("x-ratelimit-remaining-tokens", "tokens"),
-    ):
-        value = headers.get(header)
-        if value is None:
+    prefix = "x-ratelimit-remaining-"
+    for name, value in headers.items():
+        key = name.lower()
+        if not key.startswith(prefix):
             continue
         try:
-            quota[label] = int(value)
+            quota[key[len(prefix):]] = int(value)
         except (TypeError, ValueError):
             continue
     return quota

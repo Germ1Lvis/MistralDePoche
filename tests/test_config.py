@@ -149,7 +149,11 @@ def test_set_hidden_prototypes_are_explicit():
     assert "os.name != \"nt\"" in source, "garde Windows explicite"
     assert "SetFileAttributesW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]" in source
     assert "SetFileAttributesW.restype = ctypes.c_int" in source
-    assert "FILE_ATTRIBUTE_HIDDEN = 0x2" in source
+    assert config.FILE_ATTRIBUTE_HIDDEN == 0x2, (
+        "la constante caché vit au niveau module (partagée par "
+        "set_hidden et set_writable, retour terrain 31/12)"
+    )
+    assert config.INVALID_FILE_ATTRIBUTES == 0xFFFFFFFF, "sentinelle d'échec"
     assert "except Exception" in source, "un échec de cache n'est jamais une erreur"
 
 
@@ -159,3 +163,74 @@ def test_save_config_hides_config_file(tmp_path, monkeypatch):
 
     source = inspect.getsource(config.save_config)
     assert "set_hidden(path)" in source, "config.json devient caché à l'écriture"
+
+
+def test_save_config_unhides_before_writing():
+    """Retour terrain V1.3 : sous Windows, ouvrir en mode \"w\" (CREATE_ALWAYS)
+    un fichier CACHÉ échoue avec Permission denied. S4 cache config.json
+    dès la 1re sauvegarde : la 2e devenait impossible (Errno 13 de
+    Germain). save_config doit retirer l'attribut caché AVANT l'écriture
+    (set_writable), puis le reposer après."""
+    import inspect
+
+    source = inspect.getsource(config.save_config)
+    assert "set_writable(path)" in source, (
+        "l'attribut caché est retiré avant l'écriture"
+    )
+    assert source.index("set_writable(path)") < source.index('open(path, "w"'), (
+        "set_writable est appelé AVANT le open en mode w"
+    )
+    assert source.index("set_writable(path)") < source.index("set_hidden(path)"), (
+        "l'ordre est : retirer caché, écrire, reposer caché"
+    )
+
+
+def test_hidden_config_survives_second_save(tmp_path, monkeypatch):
+    """Non-régression du bug terrain : deux sauvegardes successives doivent
+    réussir alors que la 1re a posé l'attribut caché. Sur CI Windows, ce
+    test reproduit exactement l'Errno 13 si set_writable manque ; sur le
+    harnais Linux, il vérifie au moins que rien ne casse."""
+    monkeypatch.setattr(config, "project_root", lambda: tmp_path)
+    config.save_config({"backend": "ollama"})
+    config.save_config({"mistral_model": "mistral-small-latest"})
+    reloaded = config.load_config()
+    assert reloaded.get("backend") == "ollama", "la 1re valeur survit au 2e save"
+    assert reloaded.get("mistral_model") == "mistral-small-latest", (
+        "la 2e sauvegarde a réussi malgré l'attribut caché"
+    )
+
+
+def test_set_hidden_preserves_other_attributes():
+    """S4 : SetFileAttributesW REMPLACE tout le jeu d'attributs : set_hidden
+    doit faire un OR avec les attributs existants pour ne pas perdre
+    readonly (pose volontairement par l'utilisateur) ni archive."""
+    import inspect
+
+    source = inspect.getsource(config.set_hidden)
+    assert "attrs | FILE_ATTRIBUTE_HIDDEN" in source, (
+        "l'attribut caché est ajouté aux attributs existants (OR)"
+    )
+
+
+def test_set_writable_only_removes_hidden():
+    """Retour terrain V1.3 : set_writable ne retire QUE l'attribut caché.
+    Un fichier readonly posé volontairement doit continuer d'échouer :
+    seul le bit caché disparaît (AND NOT)."""
+    import inspect
+
+    source = inspect.getsource(config.set_writable)
+    assert "attrs & ~FILE_ATTRIBUTE_HIDDEN" in source, (
+        "seul l'attribut caché est retiré, pas les autres"
+    )
+
+
+def test_set_writable_behaves_per_platform(tmp_path):
+    """set_writable ne lève jamais et ne corrompt pas le fichier, quel que
+    soit l'OS du runner (harnais Linux = no-op, CI Windows = réel)."""
+    import os
+
+    target = tmp_path / "config.json"
+    target.write_text("{}", encoding="utf-8")
+    result = config.set_writable(target)
+    assert result in (True, False), "jamais d'exception, jamais d'autre valeur"
+    assert target.read_text(encoding="utf-8") == "{}", "le fichier est intact"

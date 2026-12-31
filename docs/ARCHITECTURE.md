@@ -197,14 +197,21 @@ explicite, persisté dans config.json).
 
 ### ADR-14 : affichage du quota API restant (V1.3 S3)
 - Décision : après chaque réponse CLOUD (chat et vision), la
-  conversation affiche « 📊 Quota API restant : X requête(s),
-  Y token(s) ». La limite restante est lue dans les en-têtes
-  `x-ratelimit-remaining-requests` et `x-ratelimit-remaining-tokens`
-  de CHAQUE réponse : l'API Mistral n'expose pas d'endpoint dédié au
-  quota (vérifié dans sa documentation). Implémentation :
-  `extract_quota(headers)` (backends) remplit un dict passé par le
-  worker (`quota_out`), le fil l'affiche seulement en mode CLOUD.
-  En-têtes absents (proxies, API privée) = pas de ligne, pas d'erreur.
+  conversation affiche « 📊 Quota API restant : X token(s)/min, ... ».
+  La limite restante est lue dans les en-têtes
+  `x-ratelimit-remaining-<suffixe>` de CHAQUE réponse : l'API Mistral
+  n'expose pas d'endpoint dédié au quota (vérifié dans sa
+  documentation). Le suffixe donne la métrique ET sa fenêtre, qui
+  varient selon le plan (retour terrain 31/12 : réel observé =
+  `x-ratelimit-remaining-tokens-minute` ; la doc mentionne aussi
+  per second / per month). La lecture est donc GÉNÉRIQUE :
+  `extract_quota(headers)` (backends) scanne tous les en-têtes
+  `x-ratelimit-remaining-*` (insensible à la casse) et remplit un
+  dict `{'<suffixe>': int}` passé par le worker (`quota_out`) ;
+  `quota_display(quota)` (poc) sépare métrique et fenêtre pour un
+  affichage lisible (« 499 979 token(s)/min »), suffixe inconnu
+  affiché brut. Le fil affiche la ligne seulement en mode CLOUD ;
+  en-têtes absents (proxy, API privée) = pas de ligne, pas d'erreur.
 - Justification : demande Germain (backlog V1.3 validé) : voir le
   quota sans ouvrir la console Mistral ; lecture gratuite puisque
   les en-têtes arrivent déjà avec chaque réponse.
@@ -218,8 +225,19 @@ explicite, persisté dans config.json).
   ctypes posés explicitement). Application : à chaque écriture
   (mémoïsée : un essai par fichier et par session) et au démarrage
   pour les fichiers créés par une version antérieure (sans en créer
-  de nouveaux). `set_hidden` est silencieux hors Windows ou en cas
-  d'échec : cacher est un confort, jamais une cause d'erreur.
+  de nouveaux). `set_hidden` fait un OR avec les attributs existants
+  (SetFileAttributesW remplace tout le jeu d'attributs) et est
+  silencieux hors Windows ou en cas d'échec : cacher est un confort,
+  jamais une cause d'erreur.
+- Correction retour terrain 31/12 : sous Windows, ouvrir en mode
+  troncature (`"w"`, CREATE_ALWAYS) un fichier CACHÉ échoue avec
+  Errno 13 Permission denied. S4 cachait config.json dès la 1re
+  sauvegarde, rendant toutes les suivantes impossibles. `save_config`
+  appelle donc `set_writable(path)` avant l'écriture, qui retire
+  uniquement l'attribut caché (AND NOT ; un fichier readonly posé
+  volontairement continue d'échouer), puis `set_hidden(path)` le
+  repose après. Les logs écrivent en ajout (`"a"`, OPEN_ALWAYS),
+  insensibles au bug.
 - Justification : demande Germain (backlog V1.3 validé) : le dossier
   de l'exe reste propre dans l'Explorateur ; les fichiers restent
   accessibles (Affichage > Éléments masqués).

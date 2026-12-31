@@ -1344,7 +1344,10 @@ def test_update_worker_guards_panel_and_reports_failures():
     )
     assert "failed.append(name)" in panel_source, "les échecs sont collectés"
     assert "Échec de la mise à jour" in panel_source, "les échecs sont affichés"
-    assert "refresh_models()" in panel_source, "la liste est rafraîchie à la fin"
+    assert "refresh_models(final_status=final_status)" in panel_source, (
+        "la liste est rafraîchie à la fin ET le bilan survit au refresh "
+        "(retour terrain V1.3 : le comptage ne doit pas l'écraser)"
+    )
 
 
 def test_cloud_reply_displays_remaining_quota():
@@ -1355,9 +1358,33 @@ def test_cloud_reply_displays_remaining_quota():
     assert 'if backend == "mistral" and quota:' in dispatch_source, (
         "la ligne n'apparaît qu'en CLOUD, et seulement si l'API a répondu"
     )
-    assert "Quota API restant" in dispatch_source, "la ligne de quota existe"
+    assert "quota_display(quota)" in dispatch_source, (
+        "le quota est formaté par la fonction pure quota_display"
+    )
     assert "quota_out=quota" in dispatch_source, (
         "les deux chemins cloud (chat et vision) remplissent le quota"
+    )
+
+
+def test_quota_display_formats_windows_and_metrics():
+    """S3 (retour terrain 31/12) : extract_quota renvoie des suffixes
+    variables selon le plan ('tokens-minute' observé en réel).
+    quota_display sépare métrique et fenêtre et formate lisiblement :
+    « 499 979 token(s)/min ». Suffixe inconnu = affiché brut, jamais
+    d'erreur ; dict vide = ligne vide."""
+    assert poc.quota_display({"tokens-minute": 499979}) == (
+        "📊 Quota API restant : 499 979 token(s)/min"
+    )
+    assert poc.quota_display({
+        "tokens-second": 12000, "requests-minute": 45,
+    }) == "📊 Quota API restant : 12 000 token(s)/s, 45 requête(s)/min"
+    assert poc.quota_display({"tokens-month": 1000000}) == (
+        "📊 Quota API restant : 1 000 000 token(s)/mois"
+    )
+    assert poc.quota_display({}) == "", "pas de quota = pas de ligne"
+    unknown = poc.quota_display({"ocr-pages-minute": 99})
+    assert "99" in unknown and "ocr-pages" in unknown, (
+        "suffixe inconnu = affiché brut plutôt que perdu"
     )
 
 

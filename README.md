@@ -85,7 +85,7 @@ Configuration (`config.json`, créé au premier lancement) :
 - En exe : à côté de `MistralDePoche.exe` (esprit portable, clé USB friendly).
 - Si le dossier de l'exe n'est pas inscriptible (ex : `Program Files`) et qu'aucune config n'y existe déjà : repli vers `%APPDATA%\MistralDePoche\config.json`, puis le dossier utilisateur.
 - Une `config.json` déjà présente à côté de l'exe est toujours lue, même si le dossier est en lecture seule.
-- **Fichiers cachés (V1.3)** : `config.json`, `MistralDePoche.debug.log` et `MistralDePoche.error.log` portent l'attribut caché Windows (FILE_ATTRIBUTE_HIDDEN) : ils ne s'affichent pas dans l'Explorateur par défaut (les afficher via Affichage > Éléments masqués). Les fichiers créés par une version antérieure deviennent cachés au démarrage suivant.
+- **Fichiers cachés (V1.3)** : `config.json`, `MistralDePoche.debug.log` et `MistralDePoche.error.log` portent l'attribut caché Windows (FILE_ATTRIBUTE_HIDDEN) : ils ne s'affichent pas dans l'Explorateur par défaut (les afficher via Affichage > Éléments masqués). Les fichiers créés par une version antérieure deviennent cachés au démarrage suivant. L'attribut caché est retiré le temps de chaque écriture de `config.json` (sous Windows, réécrire un fichier caché en troncature échoue avec Permission denied), puis reposé.
 - Absente ? Les défauts ci-dessous s'appliquent, rien à faire.
 - En script (repo cloné) : à la racine du projet.
 
@@ -110,7 +110,7 @@ Configuration (`config.json`, créé au premier lancement) :
 - **LOCAL est le backend par défaut** : l'app discute via Ollama, rien ne part en ligne.
 - Deux boutons en haut de fenêtre : **🖥️ LOCAL** / **☁️ CLOUD** (grisé tant qu'aucune clé API n'est définie). Le clic bascule et **persiste le choix** dans `config.json`.
 - Chaque réponse est précédée d'une ligne meta : `→ 🖥️ LOCAL · gemma3:1b (Ollama)` ou `→ ☁️ CLOUD · mistral-small-latest (API Mistral)`.
-- Chaque requête envoyée en CLOUD affiche le rappel « vos requêtes partent en ligne » (y compris si l'app démarre directement en CLOUD). Après chaque réponse cloud, la ligne **« 📊 Quota API restant »** affiche les requêtes et tokens restants, lus dans les en-têtes `x-ratelimit-remaining-*` de la réponse (l'API Mistral n'a pas d'endpoint dédié pour le quota). **Validation inline** : tout élément joint qui va partir en ligne (image, sélection, fichier) fait apparaître un bloc dans la conversation, au moment de l'envoi : « ☁️ Envoyer en ligne » ou « 🖥️ Rester local ». Un message texte seul part directement, avec le rappel.
+- Chaque requête envoyée en CLOUD affiche le rappel « vos requêtes partent en ligne » (y compris si l'app démarre directement en CLOUD). Après chaque réponse cloud, la ligne **« 📊 Quota API restant »** affiche les requêtes et/ou tokens restants avec leur fenêtre, lus dans les en-têtes `x-ratelimit-remaining-*` de la réponse (l'API Mistral n'a pas d'endpoint dédié pour le quota ; le suffixe de l'en-tête, métrique et fenêtre, varie selon le plan, ex `x-ratelimit-remaining-tokens-minute` → « 499 979 token(s)/min »). **Validation inline** : tout élément joint qui va partir en ligne (image, sélection, fichier) fait apparaître un bloc dans la conversation, au moment de l'envoi : « ☁️ Envoyer en ligne » ou « 🖥️ Rester local ». Un message texte seul part directement, avec le rappel.
 - `"backend": "auto"` reste possible (cloud dès qu'une clé est présente) en l'écrivant dans `config.json`.
 - `"backend": "mistral"` / `"backend": "ollama"` → force le mode.
 

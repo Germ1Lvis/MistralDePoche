@@ -244,6 +244,34 @@ def online_elements_summary(image_names: list, context_len: int) -> list:
     return lines
 
 
+QUOTA_WINDOWS = [
+    ("second", "/s"), ("minute", "/min"), ("hour", "/h"), ("day", "/jour"),
+    ("week", "/semaine"), ("month", "/mois"),
+]
+QUOTA_METRICS = {"tokens": "token(s)", "requests": "requête(s)"}
+
+
+def quota_display(quota: dict) -> str:
+    """S3 (V1.3, retour terrain 31/12) : ligne lisible du quota API restant.
+    extract_quota retourne {'<suffixe>': int} où le suffixe est celui de
+    l'en-tête x-ratelimit-remaining-<suffixe> (retour terrain :
+    'tokens-minute'). Le dernier segment du suffixe est la fenêtre
+    (second, minute...), le reste la métrique (tokens, requests...).
+    Retourne '' si le dict est vide ou aucun suffixe exploitable."""
+    parts = []
+    for suffix, value in quota.items():
+        segments = suffix.rsplit("-", 1)
+        if len(segments) == 2:
+            metric, window = segments
+        else:
+            metric, window = suffix, ""
+        metric_label = QUOTA_METRICS.get(metric, metric)
+        window_label = dict(QUOTA_WINDOWS).get(window, (" / " + window) if window else "")
+        formatted = f"{value:,}".replace(",", " ")
+        parts.append(f"{formatted} {metric_label}{window_label}")
+    return "📊 Quota API restant : " + ", ".join(parts) if parts else ""
+
+
 def update_models_confirm(names: list) -> str:
     """S2 (V1.3, décision Germain 31/12) : message de confirmation de la
     mise à jour des modèles installés. « ollama pull » sur un modèle
@@ -1278,7 +1306,7 @@ class ChatPoc(tk.Tk):
         models_text.configure(state="disabled")
         status_label = tk.Label(models_frame, text="", bg=BG, fg="#666", anchor="w")
 
-        def show_models(models, error):
+        def show_models(models, error, status=None):
             models_text.configure(state="normal")
             models_text.delete("1.0", "end")
             if error:
@@ -1286,7 +1314,15 @@ class ChatPoc(tk.Tk):
                 models_text.insert("1.0", "Ollama ne répond pas.")
                 models_text.configure(state="disabled")
                 return
-            status_label.config(text=f"{len(models)} modèle(s) installé(s)")
+            # S2 (retour terrain V1.3) : après une mise à jour, le bilan
+            # final (« Mise à jour terminée » / « Échec... ») était écrasé
+            # immédiatement par le comptage de modèles (refresh_models
+            # appelé en dernier dans finish()). Le panneau reçoit un
+            # statut final à afficher à la place du comptage.
+            status_label.config(
+                text=status if status is not None
+                else f"{len(models)} modèle(s) installé(s)"
+            )
             chat_model = pending_roles.get("ollama_model_default") or ollama_setup.MODEL_DEFAULT
             vision_model = pending_roles.get("ollama_vision_model_default") or (
                 self.config.get("ollama_vision_model_default", "moondream")
@@ -1309,7 +1345,7 @@ class ChatPoc(tk.Tk):
             models_text.configure(state="disabled")
             rebuild_roles(models)
 
-        def refresh_models():
+        def refresh_models(final_status=None):
             status_label.config(text="Interrogation d'Ollama...")
 
             def worker():
@@ -1322,7 +1358,7 @@ class ChatPoc(tk.Tk):
                     # parasite via report_callback_exception.
                     if not panel.winfo_exists():
                         return
-                    show_models(models, error)
+                    show_models(models, error, status=final_status)
 
                 try:
                     self.after(0, apply_result)
@@ -1463,14 +1499,14 @@ class ChatPoc(tk.Tk):
                         return
                     state["updating"] = False
                     if failed:
-                        status_label.config(
-                            text="Échec de la mise à jour : " + ", ".join(failed)
-                        )
+                        final_status = "Échec de la mise à jour : " + ", ".join(failed)
                     else:
-                        status_label.config(
-                            text=f"Mise à jour terminée : {len(names)} modèle(s) à jour ✔"
+                        final_status = (
+                            f"Mise à jour terminée : {len(names)} modèle(s) à jour ✔"
                         )
-                    refresh_models()
+                    # S2 (retour terrain V1.3) : le bilan voyage avec le
+                    # refresh pour ne pas être écrasé par le comptage.
+                    refresh_models(final_status=final_status)
 
                 try:
                     self.after(0, finish)
@@ -2079,13 +2115,11 @@ class ChatPoc(tk.Tk):
                 # d'endpoint dédié : la limite voyage dans les en-têtes
                 # x-ratelimit-remaining-* de chaque réponse. En-tête
                 # absent (proxy, API privée) = pas de ligne.
-                parts = []
-                if "requests" in quota:
-                    parts.append(f"{quota['requests']} requête(s)")
-                if "tokens" in quota:
-                    parts.append(f"{quota['tokens']} token(s)")
-                quota_note = "📊 Quota API restant : " + ", ".join(parts) + "\n\n"
-                self.after(0, lambda: self._append(quota_note, "meta"))
+                # Retour terrain 31/12 : suffixes variables selon le plan
+                # (tokens-minute observé) → formatage par quota_display.
+                quota_line = quota_display(quota)
+                if quota_line:
+                    self.after(0, lambda: self._append(quota_line + "\n\n", "meta"))
 
         threading.Thread(target=worker, daemon=True).start()
 
