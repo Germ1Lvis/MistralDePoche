@@ -1544,3 +1544,27 @@ def test_explicit_file_never_falls_back_to_clipboard():
     assert 'app._append(f"\\n⚠️ Fichier non lu : {file_error}\\n\\n", "error")' in source, (
         "l'erreur de lecture est affichée dans la conversation"
     )
+
+
+# --- Retour terrain 31/12 (2e session) : repli hook mort en 64 bits ---
+
+def test_hook_fallback_sets_explicit_argtypes():
+    """Log debug 13:10:48 : « RegisterHotKey (erreur 1409) puis hook :
+    argument 3: OverflowError: int too long to convert ». Sans argtypes
+    sur SetWindowsHookExW, le hmod 64 bits (argument 3) passait par la
+    conversion int 32 bits par défaut : dès que GetModuleHandleW renvoie
+    une adresse haute, OverflowError et le repli hook était MORT (2e
+    instance sans aucun raccourci, actif=False). Les prototypes doivent
+    être posés explicitement (convention du projet)."""
+    source = inspect.getsource(poc.start_global_hotkey)
+    assert "SetWindowsHookExW.argtypes" in source, (
+        "les types d'arguments du hook sont posés explicitement"
+    )
+    args = source.split("SetWindowsHookExW.argtypes = [")[1].split("]")[0]
+    assert "ctypes.c_void_p" in args, (
+        "hmod (HMODULE, adresse 64 bits) et lpfn passent en c_void_p : "
+        "c'est le débordement de hmod qui tuait le repli"
+    )
+    assert args.index("c_void_p") < args.rindex("c_uint32"), (
+        "dwThreadId reste un DWORD 32 bits en dernier"
+    )

@@ -626,6 +626,19 @@ def start_global_hotkey(app):
                 kernel32.GetModuleHandleW.restype = ctypes.c_void_p
                 kernel32.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
                 user32.SetWindowsHookExW.restype = ctypes.c_void_p
+                # Retour terrain 31/12 (log debug, session 13:10) : sans
+                # argtypes, le hmod 64 bits (argument 3) passait par la
+                # conversion int 32 bits par défaut -> OverflowError
+                # « int too long to convert » des que GetModuleHandleW
+                # renvoie une adresse haute : le repli hook etait mort,
+                # la 2e instance n'avait AUCUN raccourci (actif=False).
+                # Prototypes explicites (convention du projet).
+                user32.SetWindowsHookExW.argtypes = [
+                    ctypes.c_int,      # idHook
+                    ctypes.c_void_p,   # lpfn (procedure de hook)
+                    ctypes.c_void_p,   # hmod (HMODULE : vraie adresse 64 bits)
+                    ctypes.c_uint32,   # dwThreadId
+                ]
                 hmod = kernel32.GetModuleHandleW(None)
                 state["hook"] = user32.SetWindowsHookExW(
                     WH_KEYBOARD_LL, state["proc"], hmod, 0
