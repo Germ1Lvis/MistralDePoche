@@ -1425,3 +1425,122 @@ def test_update_all_models_blocks_double_click():
         "un clic pendant la mise à jour est refusé avec un message"
     )
     assert 'state["updating"] = False' in panel_source, "le drapeau est réarmé à la fin"
+
+
+# --- V1.3 S5 (décision Germain 31/12) : un seul échange à la fois ---
+
+def test_send_refused_while_generating():
+    """S5 : un nouvel envoi pendant qu'une réponse se génère est REFUSÉ
+    (retour terrain 31/12 : le 2e message partait en parallèle, s'intégrait
+    à la réponse en cours et laissait des échanges croisés). Le message
+    reste dans la zone d'invite (garde AVANT entry.delete) avec un court
+    message d'attente."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    guard = source.index('if getattr(self, "_busy", False):')
+    assert guard < source.index('self.entry.delete("1.0", "end")'), (
+        "le refus arrive avant la vidange de la zone d'invite : "
+        "le message doit rester prêt à partir"
+    )
+    assert "pas tout de suite" in source, "court message d'attente affiché"
+    assert "zone d'invite" in source, (
+        "le message dit explicitement que le texte reste dans l'invite"
+    )
+
+
+def test_inline_validation_click_refused_while_generating():
+    """S5 : le clic sur « Envoyer en ligne » pendant une génération est
+    refusé SANS détruire le bloc : il reste cliquable au tour suivant."""
+    source = inspect.getsource(poc.ChatPoc._resolve_inline_validation)
+    guard = source.index('if getattr(self, "_busy", False):')
+    assert guard < source.index("self._cancel_inline_validation()"), (
+        "le refus arrive avant l'annulation du bloc inline"
+    )
+
+
+def test_dispatch_send_tokens_generations():
+    """S5 : _dispatch_send pose _busy et un jeton de génération ; le worker
+    dont le jeton ne correspond plus jette sa réponse (interruption ↩️ ou
+    🧹). Toutes les actions différées passent par post(), qui vérifie le
+    jeton à l'exécution : rien d'une génération interrompue ne s'affiche
+    ni n'entre dans l'historique."""
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert "self._busy = True" in source, "la génération marque l'app occupée"
+    assert "self._generation += 1" in source, "chaque envoi a son jeton"
+    assert source.count("generation != self._generation") >= 3, (
+        "le worker vérifie son jeton avant d'afficher quoi que ce soit "
+        "(erreur, réponse, après traduction locale)"
+    )
+    assert "def post(fn):" in source, (
+        "les actions différées passent par post(), muettes si interrompues"
+    )
+    assert "release_busy" in source, "_busy est relâché à la fin normale"
+
+
+def test_forget_last_interrupts_ongoing_generation():
+    """S5 : pendant une réflexion, « ↩️ Retirer le dernier échange » est le
+    coupe-circuit choisi par Germain : le jeton est incrémenté (la réponse
+    du worker sera jetée), l'indicateur « Je réfléchis... » est retiré et
+    l'échange en cours sort de la mémoire du modèle."""
+    source = inspect.getsource(poc.ChatPoc._forget_last)
+    assert source.index('if getattr(self, "_busy", False):') < source.index(
+        "self._generation += 1"
+    ), "la branche coupe-circuit existe et agit sur le jeton"
+    assert "self._busy = False" in source, "l'app redevient disponible"
+    assert "self._clear_thinking()" in source, (
+        "l'indicateur de réflexion est retiré immédiatement"
+    )
+    assert "Réflexion arrêtée" in source, "message explicite d'interruption"
+
+
+def test_new_conversation_interrupts_ongoing_generation():
+    """S5 : 🧹 Nouvelle conversation pendant une génération l'interrompt :
+    sans ça, la réponse du worker aurait pollué l'affichage nettoyé et le
+    nouvel historique vide."""
+    source = inspect.getsource(poc.ChatPoc._new_conversation)
+    assert 'if getattr(self, "_busy", False):' in source, (
+        "la nouvelle conversation vérifie qu'une génération tourne"
+    )
+    assert source.index("self._generation += 1") < source.index(
+        "self.history.clear()"
+    ), "le jeton est invalidé avant le nettoyage de l'historique"
+
+
+def test_busy_and_generation_initialized():
+    """S5 : l'état est posé dans __init__ : getattr(self, '_busy', False)
+    ne doit jamais tomber sur un attribut absent."""
+    source = inspect.getsource(poc.ChatPoc.__init__)
+    assert "self._busy = False" in source, "l'app démarre disponible"
+    assert "self._generation = 0" in source, "jeton initialisé"
+
+
+def test_dispatch_send_traces_context_size():
+    """Retour terrain 31/12 (pdf non vu par le modèle) : chaque envoi trace
+    la taille du contexte et de l'historique dans le log de débogage :
+    le jour où un joint ne part pas, le log dit immédiatement
+    « contexte=0 car. »."""
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert "_debug_trace(" in source, "chaque envoi est traçé"
+    assert "contexte=" in source and "historique=" in source, (
+        "la trace donne les tailles qui discriminent un contexte perdu"
+    )
+
+
+def test_explicit_file_never_falls_back_to_clipboard():
+    """Retour terrain 31/12 (pdf « invisible » en cloud) : un fichier donné
+    en argument (clic droit Explorateur) qui échoue à la lecture ne doit
+    PAS replier silencieusement sur le presse-papiers : l'utilisateur
+    croyait discuter son fichier alors que le modèle recevait le contenu
+    du presse-papiers. L'erreur doit être affichée DANS l'app (le print
+    est invisible dans l'exe fenêtré)."""
+    source = inspect.getsource(poc.main)
+    assert 'elif args.file:' in source, (
+        "un fichier explicite est une branche à part, sans repli"
+    )
+    assert "get_selected_text() or clipboard_text()" not in source.split(
+        'elif args.file:'
+    )[1].split("elif args.no_capture")[0], (
+        "la branche fichier ne fait aucun repli presse-papiers"
+    )
+    assert 'app._append(f"\\n⚠️ Fichier non lu : {file_error}\\n\\n", "error")' in source, (
+        "l'erreur de lecture est affichée dans la conversation"
+    )

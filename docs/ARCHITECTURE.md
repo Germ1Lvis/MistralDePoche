@@ -244,6 +244,41 @@ explicite, persisté dans config.json).
 - Alternative écartée : déplacer les logs en %APPDATA% (écartée : le
   principe du lot 1 est que tout vit à côté de l'exe, transportable).
 
+### ADR-16 : un seul échange à la fois (V1.3 S5)
+- Décision (retour terrain 31/12, choix Germain) : pendant qu'une réponse
+  se génère, un nouvel envoi est REFUSÉ par un court message
+  « (non, pas tout de suite : je réfléchis, j'arrive...) » et le message
+  RESTE dans la zone d'invite (il partira au prochain envoi). Le bouton
+  « ↩️ Retirer le dernier échange » devient le coupe-circuit : pendant
+  une génération il incrémente le jeton de génération, retire
+  l'indicateur « Je réfléchis... », sort l'échange en cours de la
+  mémoire du modèle, et la réponse du worker (encore en vol) est jetée.
+  « 🧹 Nouvelle conversation » interrompt pareillement. Hors génération,
+  « ↩ » garde son comportement historique (retirer le dernier échange).
+- Implémentation : `self._busy` (app occupée) + `self._generation`
+  (jeton). `_dispatch_send` pose busy et incrémente le jeton ; le worker
+  capture son jeton et jette sa réponse (`return` silencieux) s'il ne
+  correspond plus ; toute action différée passe par `post(fn)` qui
+  vérifie le jeton À L'EXÉCUTION (un morceau déjà streamé puis annulé
+  n'apparaît pas). La requête HTTP en vol n'est pas tuée (thread Python
+  non interruptible proprement) : elle se termine seule en arrière-plan
+  et son résultat est ignoré. Chaque envoi trace taille du contexte et
+  de l'historique dans le log de débogage (diagnostic des joints perdus).
+- Justification : retour terrain 31/12 : le 2e message envoyé pendant la
+  réflexion partait en parallèle (2 workers, marque « thinking » unique
+  partagée) : la 2e réponse arrivait en premier, la 1re restait figée,
+  et les réponses se mélangeaient dans le fil et l'historique.
+- Alternatives écartées : annuler la requête HTTP en vol (écartée :
+  threads Python non interruptibles proprement, résultat ignoré
+  suffisant) ; garder le parallélisme en corrigeant l'affichage
+  (écartée par Germain : 1re option choisie, plus simple et prévisible).
+- Correction associée (retour terrain 31/12) : un fichier explicite en
+  argument (clic droit Explorateur) qui échoue à la lecture ne replie
+  PLUS silencieusement sur le presse-papiers ; l'erreur s'affiche dans
+  la conversation (le `print` était invisible dans l'exe fenêtré :
+  l'utilisateur croyait discuter son fichier alors que le modèle
+  recevait le presse-papiers, cause possible du « pdf non vu » en cloud).
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

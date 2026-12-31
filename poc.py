@@ -811,6 +811,14 @@ class ChatPoc(tk.Tk):
         self.backend = resolve_backend(self.config)
         self.history: list = []
         self.attached_images: list = []  # [{"name": ..., "b64": ...}, ...]
+        # S5 (V1.3, décision Germain 31/12) : un seul échange à la fois.
+        # _busy = une génération est en cours ; _generation = jeton de
+        # génération : toute interruption l'incrémente, et le worker dont
+        # le jeton ne correspond plus jette sa réponse (interruption ↩️,
+        # nouvelle conversation). Retour terrain 31/12 : deux envois
+        # concurrents laissaient la 1re réponse figée sur « Je réfléchis... ».
+        self._busy = False
+        self._generation = 0
         self._build_ui()
         self._center_and_show()
         threading.Thread(target=self._status_check, daemon=True).start()
@@ -1904,6 +1912,20 @@ class ChatPoc(tk.Tk):
         user_text = self.entry.get("1.0", "end").strip()
         if not user_text:
             return
+        # S5 (V1.3, décision Germain 31/12) : refuser un nouvel envoi pendant
+        # qu'une réponse se génère. Le message RESTE dans la zone d'invite
+        # (pas d'entry.delete) et partira au prochain envoi. Retour
+        # terrain : le 2e message partait en parallèle, s'intégrait à la
+        # réponse en cours et laissait des échanges croisés dans le fil.
+        if getattr(self, "_busy", False):
+            self._append(
+                "(non, pas tout de suite : je réfléchis, j'arrive. Ton "
+                "message reste dans la zone d'invite et partira au "
+                "prochain envoi. Pour m'arrêter : ↩️ Retirer le dernier "
+                "échange.)\n\n",
+                "meta",
+            )
+            return
         self.entry.delete("1.0", "end")
         self._append(f"🧑 {user_text}\n\n", "user")
         # S1 (V1.3, décision Germain 31/12) : tout élément qui doit partir
@@ -1949,6 +1971,16 @@ class ChatPoc(tk.Tk):
     def _resolve_inline_validation(self, user_text: str, backend: str):
         """S1 : clic sur un bouton du bloc inline : on retire le bloc, on
         note le choix dans le fil, puis l'envoi réel part (_dispatch_send)."""
+        # S5 : même règle que _send pendant une génération : le clic est
+        # refusé MAIS le bloc reste affiché, cliquable une fois la
+        # réponse terminée.
+        if getattr(self, "_busy", False):
+            self._append(
+                "(non, pas tout de suite : je réfléchis, j'arrive. "
+                "Le bloc reste affiché, revalide-le au prochain tour.)\n\n",
+                "meta",
+            )
+            return
         self._cancel_inline_validation()
         choice = "→ envoyé en ligne ☁️" if backend == "mistral" else "→ analyse locale 🖥️"
         self._append(f"{choice}\n\n", "meta")
@@ -1971,6 +2003,19 @@ class ChatPoc(tk.Tk):
         """S1 (V1.3) : envoi effectif du message, après validation inline
         si des éléments devaient partir en ligne. _send ne fait plus que
         la saisie et le point de validation."""
+        # S5 (V1.3) : une seule génération à la fois. _send et le clic
+        # inline refusent déjà les nouveaux envois quand _busy est posé ;
+        # le jeton _generation permet en plus d'ANNULER la génération en
+        # cours (↩️, nouvelle conversation) : le worker dont le jeton ne
+        # correspond plus jette sa réponse au lieu de l'afficher.
+        self._busy = True
+        self._generation += 1
+        generation = self._generation
+        _debug_trace(
+            f"envoi {backend} : contexte={len(self.selected_text or '')} car., "
+            f"historique={len(self.history)} message(s), "
+            f"images={len([i for i in self.attached_images])}"
+        )
         images = [img["b64"] for img in self.attached_images]
         if images:
             if backend == "mistral":
@@ -2025,11 +2070,29 @@ class ChatPoc(tk.Tk):
         # depuis les en-têtes x-ratelimit-remaining-* de la réponse.
         quota = {}
 
+        def post(fn):
+            """S5 (V1.3) : file une action vers le fil principal SEULEMENT
+            si la génération est toujours la courante. Une interruption
+            (↩️ pendant la réflexion, 🧹 nouvelle conversation) incrémente
+            _generation : les actions déjà en file deviennent muettes et
+            la réponse du worker sera jetée."""
+            def run():
+                if generation == self._generation:
+                    fn()
+            try:
+                self.after(0, run)
+            except RuntimeError:
+                pass  # l'app se ferme pendant la génération : rien à afficher
+
+        def release_busy():
+            if generation == self._generation:
+                self._busy = False
+
         def on_chunk(piece: str):
             if not first_token["seen"]:
                 first_token["seen"] = True
-                self.after(0, self._clear_thinking)
-            self.after(0, lambda: self._append(piece, "assistant"))
+                post(self._clear_thinking)
+            post(lambda: self._append(piece, "assistant"))
 
         def worker():
             try:
@@ -2060,14 +2123,21 @@ class ChatPoc(tk.Tk):
             except Exception as exc:
                 # exc est supprime par Python a la fin du bloc except : le
                 # message doit etre evalue ici, pas dans la lambda diferee.
+                if generation != self._generation:
+                    return  # S5 : génération interrompue : erreur jetée
                 message = f"\n⚠️ Erreur : {exc}\n\n"
-                self.after(0, self._clear_thinking)
-                self.after(0, lambda: self._append(message, "error"))
+                post(self._clear_thinking)
+                post(lambda: self._append(message, "error"))
                 if is_model_missing_error(message, backend):
                     # Ollama est là mais le modèle manque : proposer le
                     # téléchargement (avec validation explicite). Le modèle
                     # concerné est celui qui vient d'échouer (chat ou vision).
-                    self.after(0, lambda: self._ask_pull_model(model))
+                    post(lambda: self._ask_pull_model(model))
+                post(release_busy)
+                return
+            if generation != self._generation:
+                # S5 : génération interrompue pendant la requête : la
+                # réponse arrive trop tard, on la jette silencieusement.
                 return
             reply_text = reply.strip()
             if reply_text and images and backend == "ollama":
@@ -2084,16 +2154,18 @@ class ChatPoc(tk.Tk):
                         f"(traduction locale impossible : {trad_error} ; "
                         "réponse originale en anglais)\n"
                     )
-                    self.after(0, lambda: self._append(note, "meta"))
+                    post(lambda: self._append(note, "meta"))
                     if is_model_missing_error(trad_error, "ollama"):
                         trad_model = poc_model(self.config, "ollama")
-                        self.after(0, lambda: self._ask_pull_model(trad_model))
+                        post(lambda: self._ask_pull_model(trad_model))
+            if generation != self._generation:
+                return  # S5 : interruption pendant la traduction locale
             if reply_text:
                 self.history.append({"role": "assistant", "content": reply_text})
                 if images:
                     # Rien n'a été streamé : afficher la traduction finale.
-                    self.after(0, self._clear_thinking)
-                    self.after(0, lambda: self._append(reply_text, "assistant"))
+                    post(self._clear_thinking)
+                    post(lambda: self._append(reply_text, "assistant"))
             else:
                 # Réponse vide (retour terrain lot 1) : dire ce qui se passe
                 # au lieu d'un « Réponse terminée » seul, et ne pas polluer
@@ -2102,13 +2174,13 @@ class ChatPoc(tk.Tk):
                 # qu'à la vision locale ; en vision cloud on affiche le
                 # message générique.
                 notice = empty_reply_notice(bool(images) and backend == "ollama")
-                self.after(0, self._clear_thinking)
-                self.after(0, lambda: self._append(notice, "error"))
+                post(self._clear_thinking)
+                post(lambda: self._append(notice, "error"))
             elapsed = time.time() - started
             done = f"\n\n✅ Réponse terminée ({elapsed:.1f} s)\n\n"
             if reply_text:
-                self.after(0, lambda: self._append("\n\n", "assistant"))
-            self.after(0, lambda: self._append(done, "meta"))
+                post(lambda: self._append("\n\n", "assistant"))
+            post(lambda: self._append(done, "meta"))
             if backend == "mistral" and quota:
                 # S3 (V1.3, décision Germain 31/12) : afficher le quota
                 # restant après chaque réponse cloud. L'API n'a pas
@@ -2119,7 +2191,8 @@ class ChatPoc(tk.Tk):
                 # (tokens-minute observé) → formatage par quota_display.
                 quota_line = quota_display(quota)
                 if quota_line:
-                    self.after(0, lambda: self._append(quota_line + "\n\n", "meta"))
+                    post(lambda: self._append(quota_line + "\n\n", "meta"))
+            post(release_busy)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -2136,6 +2209,14 @@ class ChatPoc(tk.Tk):
 
     def _new_conversation(self):
         """Efface tout : historique, contexte, sélection et affichage."""
+        # S5 : une génération en cours est aussi interrompue (même mécanisme
+        # que ↩️) : sa réponse ne polluera ni l'affichage ni le nouvel
+        # historique.
+        if getattr(self, "_busy", False):
+            self._generation += 1
+            self._busy = False
+            self._clear_thinking()
+            self._append("(génération en cours arrêtée)\n\n", "meta")
         self.history.clear()
         self.selected_text = ""
         self.attached_images = []
@@ -2156,7 +2237,40 @@ class ChatPoc(tk.Tk):
 
         Enlève la dernière question ET les réponses qui suivent. Le texte
         reste affiché à l'écran, mais le modèle ne le recevra plus.
+
+        S5 (V1.3, décision Germain 31/12) : pendant une génération, ce
+        bouton est le coupe-circuit (« Pour arrêter une réflexion en
+        cours, le bouton devrait être retirer le dernier échange ») :
+        l'incrément du jeton fait jeter sa réponse au worker (y compris
+        les morceaux déjà streamés, qui restent affichés mais n'entrent
+        jamais dans la mémoire du modèle), et l'échange en cours est
+        retiré de l'historique.
         """
+        if getattr(self, "_busy", False):
+            self._generation += 1
+            self._busy = False
+            self._clear_thinking()
+            removed = 0
+            while self.history and self.history[-1]["role"] == "assistant":
+                self.history.pop()
+                removed += 1
+            if self.history and self.history[-1]["role"] == "user":
+                self.history.pop()
+                removed += 1
+            if removed == 0:
+                self._append(
+                    "(rien à retirer : la réponse est arrêtée, aucune "
+                    "question n'est en mémoire)\n\n",
+                    "meta",
+                )
+                return
+            self._append(
+                f"⏹️ Réflexion arrêtée, dernier échange retiré de la mémoire "
+                f"du modèle ({removed} message(s)). Le texte déjà affiché "
+                "reste ci-dessus mais ne sera jamais envoyé au modèle.\n\n",
+                "meta",
+            )
+            return
         removed = 0
         while self.history and self.history[-1]["role"] == "assistant":
             self.history.pop()
@@ -2224,23 +2338,29 @@ def main() -> int:
         return rc
     file_text = ""
     file_image_b64 = ""
+    file_error = ""
     if args.file:
         if Path(args.file).suffix.lower() in IMAGE_SUFFIXES:
-            # Clic droit Explorateur sur une image : même chemin que les
-            # boutons « Joindre un fichier » et « Coller une image »
-            # (retour terrain : ce chemin refusait les images, seul le
-            # routage texte existait).
             file_image_b64, file_error = read_image_b64(args.file)
         else:
             file_text, file_error = read_file_text(args.file)
         if file_error:
+            # Retour terrain 31/12 : ce message n'était visible que dans
+            # l'exe console ; dans l'exe fenêtré le print disparaissait et
+            # l'app repliait SILENCIEUSEMENT sur le presse-papiers :
+            # l'utilisateur croyait discuter son fichier alors que le
+            # modèle ne le voyait pas.
             print(f"Fichier non lu : {file_error}")
+            _debug_trace(f"fichier demandé non lu : {args.file} : {file_error}")
     if args.text is not None:
         selected = args.text
     elif file_image_b64:
         # Une image n'est pas du texte : pas de capture du presse-papiers.
         selected = ""
-    elif args.file and file_text:
+    elif args.file:
+        # Un fichier EXPLICITE ne fait jamais de repli presse-papiers :
+        # le texte tel quel ("" si erreur de lecture) ; l'erreur est
+        # affichée dans la conversation juste après l'ouverture.
         selected = file_text
     elif args.no_capture:
         selected = ""
@@ -2250,6 +2370,8 @@ def main() -> int:
     app = ChatPoc(selected_text=selected, use_hotkey=not args.no_hotkey)
     if file_image_b64:
         app._attach_image(Path(args.file).name, file_image_b64)
+    if args.file and file_error:
+        app._append(f"\n⚠️ Fichier non lu : {file_error}\n\n", "error")
     app.mainloop()
     return 0
 
