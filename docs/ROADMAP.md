@@ -86,6 +86,10 @@ Cap : séparation nette contexte local / conversation. Contenu :
 - S3.5 (imposé par Germain 02/01, retour terrain S3) : le panneau
   Paramètres devient défilant (ADR-24), les derniers cadres n'étaient
   plus atteignables à l'écran.
+- S4 (implémentée, ADR-25) : pseudonymisation déclarative v1 livrée
+  (02/01) : switch OFF par défaut, termes protégés déclarés avec leur
+  type, validation par terme avant envoi cloud, codes type+hexa,
+  traduction inverse au retour avec échecs visibles.
 - Pool : plusieurs conversations conservées (onglets, persistance).
 
 ## V1.5 « Confort » : ergonomie et persistance

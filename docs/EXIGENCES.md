@@ -87,6 +87,12 @@ Cadrage V1.4 validé par Germain (01/01) : 6 stories, une par lot.
   l'app (type + hexa court), déclaration de variables dans le contexte
   envoyé, validation par terme avant envoi, traduction inverse au
   retour avec échecs visibles (arbitrages Germain).
+  Implémentée (ADR-25) : clés config `pseudonymization_enabled`
+  (défaut false) et `pseudonymization_terms` (défaut vide), table
+  locale morte avec la conversation, codes type+hexa (PERS_3F7A),
+  bloc de validation inline par terme, déclaration des codes par
+  type dans le dernier message user, retraduction sans streaming,
+  échecs de remapping affichés.
 - S5 : transparence : ligne permanente (contexte=N car., historique=N
   messages) + aperçu complet de ce qui part sur clic (arbitrage
   Germain : les deux).

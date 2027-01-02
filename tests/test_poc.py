@@ -413,6 +413,11 @@ def test_new_conversation_clears_everything():
             self.entry = FakeEntry()
             self.images_label = FakeLabel()
             self.inline_cancelled = False
+            # S4 (ADR-25) : table de pseudonymes vivante, pour vérifier
+            # qu'elle meurt bien avec la conversation.
+            self._pseudo_table = {
+                "Alpha": {"pseudo": "PERS_3F7A", "type": "PERSONNE"},
+            }
 
         def _refresh_images_label(self):
             self.images_label.configure(text=f"{len(self.attached_images)} image(s)")
@@ -435,6 +440,9 @@ def test_new_conversation_clears_everything():
     assert any(tag == "meta" for _, tag in appended), "un message meta doit confirmer le flush"
     assert app.inline_cancelled, (
         "un bloc de validation inline en attente doit etre annule par le nettoyage"
+    )
+    assert app._pseudo_table == {}, (
+        "S4 : la table de pseudonymes doit mourir avec la conversation"
     )
 
 
@@ -781,8 +789,9 @@ def test_send_vision_relay_and_no_streaming():
     assert "translate_vision_reply" in source, (
         "la reponse vision doit etre traduite par le relais local"
     )
-    assert "on_chunk=None if images else on_chunk" in source, (
-        "pas de streaming pour la vision : la traduction finale est affichee"
+    assert "on_chunk=None if (images or pseudo_active) else on_chunk" in source, (
+        "pas de streaming pour la vision ni pour la pseudonymisation active : "
+        "la traduction finale est affichee, jamais un pseudonyme a l'ecran"
     )
 
 
@@ -1449,10 +1458,17 @@ def test_inline_block_has_two_buttons_in_the_flow():
 
 def test_send_plain_text_cloud_has_no_block():
     """S1 : un message texte SANS élément joint part directement en
-    CLOUD (rappel habituel, pas de bloc inline)."""
+    CLOUD (rappel habituel, pas de bloc inline). S4 : le bloc n'apparaît
+    pas non plus pour un texte seul sans terme protégé détecté
+    (candidats vides = pseudonymisation OFF ou aucun terme dans le
+    message) : la validation inline reste réservée à ce qui part."""
     send_source = inspect.getsource(poc.ChatPoc._send)
-    assert 'if self.backend == "mistral" and elements:' in send_source, (
-        "le bloc n'apparaît que si des éléments doivent partir en ligne"
+    assert (
+        'if self.backend == "mistral" and (elements or pseudo_candidates):'
+        in send_source
+    ), (
+        "le bloc n'apparaît que si des éléments OU des candidats de "
+        "pseudonymisation doivent partir en ligne"
     )
 
 
@@ -2148,7 +2164,11 @@ def test_dispatch_send_passes_filtered_history_to_build_messages():
     assert "history_for_backend(self.history, backend" in source, (
         "l'historique doit être filtré par history_for_backend avant l'envoi"
     )
-    assert "self.selected_text, send_history" in source, (
+    assert "history_for_backend(self.history, backend, mode), backend" in source, (
+        "S4 : l'historique filtré passe ensuite par history_for_api "
+        "(version cloud des entrées pseudonymisées)"
+    )
+    assert "pseudo_context, send_history" in source, (
         "build_messages doit recevoir l'historique filtré, pas self.history"
     )
 
@@ -2166,9 +2186,12 @@ def test_settings_panel_exposes_history_filter():
 
 class _FakeSendApp:
     """Fake minimal pour _send : saisie, backend, contexte texte, capture
-    des appels (bloc inline vs envoi direct)."""
+    des appels (bloc inline vs envoi direct). S4 : config et table de
+    pseudonymes (vides par défaut = pseudonymisation désactivée, comme
+    le défaut réel de l'app) et signature du bloc étendue aux candidats."""
 
-    def __init__(self, backend="mistral", selected_text="", question="ma question"):
+    def __init__(self, backend="mistral", selected_text="", question="ma question",
+                 config=None):
         self.backend = backend
         self.selected_text = selected_text
         self.attached_images = []
@@ -2177,6 +2200,8 @@ class _FakeSendApp:
         self.notes = []
         self._busy = False
         self._inline_bar = None
+        self.config = config if config is not None else {}
+        self._pseudo_table = {}
 
         class _Entry:
             def get(_self, a, b):
@@ -2190,8 +2215,8 @@ class _FakeSendApp:
     def _append(self, text, tag):
         self.notes.append(text)
 
-    def _show_inline_validation(self, user_text, elements):
-        self.blocks.append((user_text, list(elements)))
+    def _show_inline_validation(self, user_text, elements, pseudo_candidates=None):
+        self.blocks.append((user_text, list(elements), list(pseudo_candidates or [])))
 
     def _cancel_inline_validation(self):
         pass
@@ -2293,3 +2318,347 @@ def test_settings_panel_mousewheel_bound():
         "molette Linux (X11)"
     )
     assert "_bind_wheel(window)" in source, "liaison récursive de tous les widgets"
+
+
+# --- V1.4 S4 (ADR-25) : pseudonymisation déclarative v1 (tranche E09) ---
+
+def test_pseudonymization_enabled_fail_safe_off():
+    """S4 : OFF par défaut, et toute valeur inconnue dans config.json
+    vaut OFF : jamais de bloc de validation surprise sur une faute de
+    frappe (symétrie avec cloud_history_mode)."""
+    assert poc.pseudonymization_enabled({}) is False
+    assert poc.pseudonymization_enabled({"pseudonymization_enabled": False}) is False
+    assert poc.pseudonymization_enabled({"pseudonymization_enabled": "oui"}) is False
+    assert poc.pseudonymization_enabled({"pseudonymization_enabled": True}) is True
+
+
+def test_declared_terms_normalization():
+    """S4 : normalisation des termes déclarés : vides ignorés, type
+    inconnu -> AUTRE, doublons insensibles à la casse fusionnés
+    (le dernier type déclaré gagne), ordre de déclaration conservé."""
+    config = {"pseudonymization_terms": [
+        {"term": "Jean Dupont", "type": "PERSONNE"},
+        {"term": "  ", "type": "PROJET"},
+        {"term": "ProjetBoite", "type": "INCONNU"},
+        {"term": "jean dupont", "type": "AUTRE"},
+    ]}
+    assert poc.declared_terms(config) == [
+        {"term": "Jean Dupont", "type": "AUTRE"},
+        {"term": "ProjetBoite", "type": "AUTRE"},
+    ]
+    assert poc.declared_terms({}) == []
+    assert poc.declared_terms({"pseudonymization_terms": "pas une liste"}) == []
+
+
+def test_generate_pseudo_format_and_collision():
+    """S4 : un pseudo = préfixe du type + '_' + 4 hexa majuscules
+    (PERS_3F7A, PROJ_9C21) : plus robuste pour la tokenisation qu'un
+    hexa nu ; jamais de collision avec un code déjà pris."""
+    import re as _re
+
+    taken = set()
+    for _ in range(50):
+        pseudo = poc.generate_pseudo("PERSONNE", taken)
+        assert _re.fullmatch(r"PERS_[0-9A-F]{4}", pseudo), pseudo
+        assert pseudo not in taken
+        taken.add(pseudo)
+    assert poc.generate_pseudo("TYPE_INCONNU", set()).startswith("VAR_")
+
+
+def test_apply_pseudonyms_case_and_boundaries():
+    """S4 : le remplacement est insensible à la casse, multiple, et
+    respecte les frontières de mot : pas de remplacement au milieu d'un
+    mot plus long ; un texte sans terme détecté revient inchangé."""
+    table = {
+        "Jean Dupont": {"pseudo": "PERS_3F7A", "type": "PERSONNE"},
+        "ProjetBoite": {"pseudo": "PROJ_9C21", "type": "PROJET"},
+    }
+    text = "Jean Dupont dit que le projetboite avance, JEAN DUPONT aussi."
+    out = poc.apply_pseudonyms(text, table)
+    assert out == "PERS_3F7A dit que le PROJ_9C21 avance, PERS_3F7A aussi."
+    assert poc.apply_pseudonyms("rien à voir ici", table) == "rien à voir ici"
+    # frontière de mot : « Dupont » seul n'est PAS « Jean Dupont »
+    assert "Dupont" in poc.apply_pseudonyms("Bonjour Dupont", table)
+
+
+def test_pseudo_declaration_lines_never_reveal_terms():
+    """S4 : la déclaration envoyée au cloud préserve le TYPE de l'entité
+    (le modèle garde la cohérence grammaticale) sans JAMAIS révéler la
+    valeur réelle."""
+    table = {
+        "Jean Dupont": {"pseudo": "PERS_3F7A", "type": "PERSONNE"},
+        "ProjetBoite": {"pseudo": "PROJ_9C21", "type": "PROJET"},
+    }
+    lines = poc.pseudo_declaration_lines(table)
+    joined = "\n".join(lines)
+    assert "PERS_3F7A" in joined and "PROJ_9C21" in joined
+    assert "personne" in joined and "projet" in joined
+    assert "Jean" not in joined and "Dupont" not in joined and "Boite" not in joined
+    assert poc.pseudo_declaration_lines({}) == []
+
+
+def test_translate_pseudonyms_roundtrip_variants():
+    """S4 : la traduction inverse tolère les variations du modèle :
+    casse, séparateur espace ou tiret, underscore oublié."""
+    table = {"Jean Dupont": {"pseudo": "PERS_3F7A", "type": "PERSONNE"}}
+    for variant in ("PERS_3F7A", "pers_3f7a", "PERS 3F7A", "PERS-3F7A", "PERS3F7A"):
+        translated, failures = poc.translate_pseudonyms(
+            f"{variant} peut venir demain.", table
+        )
+        assert translated == "Jean Dupont peut venir demain.", variant
+        assert failures == [], variant
+
+
+def test_translate_pseudonyms_visible_failures():
+    """S4 : un code que la traduction ne reconnaît pas (séparateur
+    exotique, ex « PROJ.9C21 ») reste dans la réponse et est rapporté
+    en échec VISIBLE avec le morceau exact vu et le terme masqué :
+    jamais de remplacement raté silencieux."""
+    table = {"ProjetBoite": {"pseudo": "PROJ_9C21", "type": "PROJET"}}
+    translated, failures = poc.translate_pseudonyms(
+        "Le PROJ.9C21 avance bien.", table
+    )
+    assert "ProjetBoite" not in translated
+    assert len(failures) == 1
+    assert failures[0]["pseudo"] == "PROJ_9C21"
+    assert failures[0]["term"] == "ProjetBoite"
+    assert failures[0]["seen"] == "PROJ.9C21"
+
+
+def test_build_messages_pseudo_notes_in_last_user_message():
+    """S4 : la déclaration des pseudonymes voyage dans le DERNIER message
+    user, comme le contexte joint (le message system est ignoré dès que
+    l'historique grandit : même constat), et avant le texte joint."""
+    messages = poc.build_messages(
+        "CONTENU JOINT", [], "question", pseudo_notes=["NOTE PSEUDO"]
+    )
+    assert messages[0]["role"] == "system"
+    assert "NOTE PSEUDO" not in messages[0]["content"]
+    last = messages[-1]["content"]
+    assert "NOTE PSEUDO" in last
+    assert "CONTENU JOINT" in last
+    assert last.index("NOTE PSEUDO") < last.index("CONTENU JOINT")
+
+
+def test_history_entry_cloud_content_only_when_different():
+    """S4 : la clé locale cloud_content n'est posée QUE si la version
+    cloud diffère du contenu réel : les échanges non pseudonymisés
+    gardent exactement la forme S1."""
+    entry = poc.history_entry("user", "texte réel", "mistral", cloud_content="PSEUDO_X1")
+    assert entry["cloud_content"] == "PSEUDO_X1"
+    assert entry["content"] == "texte réel"
+    entry = poc.history_entry("user", "texte", "mistral")
+    assert "cloud_content" not in entry
+    entry = poc.history_entry("user", "texte", "mistral", cloud_content="texte")
+    assert "cloud_content" not in entry
+
+
+def test_history_for_api_swaps_cloud_content_for_mistral():
+    """S4 : vue API de l'historique. Le cloud reçoit la version
+    pseudonymisée (cloud_content) : le terme réel ne re-quitte jamais
+    la machine ; le local et les entrées sans cloud_content reçoivent
+    le contenu réel."""
+    history = [
+        poc.history_entry("user", "Jean Dupont", "mistral", cloud_content="PERS_3F7A"),
+        poc.history_entry("assistant", "réponse claire", "mistral"),
+        poc.history_entry("user", "local", "ollama"),
+    ]
+    cloud = poc.history_for_api(history, "mistral")
+    assert [m["content"] for m in cloud] == [
+        "PERS_3F7A", "réponse claire", "local",
+    ]
+    assert all(set(m) == {"role", "content"} for m in cloud)
+    local = poc.history_for_api(history, "ollama")
+    assert [m["content"] for m in local] == [
+        "Jean Dupont", "réponse claire", "local",
+    ]
+
+
+def test_pending_pseudonyms_detection_and_counts():
+    """S4 : un candidat = terme déclaré, switch ON, détecté dans la
+    question OU le texte joint, pas encore en table ; count = occurrences
+    cumulées ; deux termes -> deux pseudos distincts du bon préfixe."""
+    config = {
+        "pseudonymization_enabled": True,
+        "pseudonymization_terms": [
+            {"term": "Jean Dupont", "type": "PERSONNE"},
+            {"term": "ProjetBoite", "type": "PROJET"},
+        ],
+    }
+    cands = poc.pending_pseudonyms(
+        config, {}, "Parle de Jean Dupont et jean dupont",
+        "Le ProjetBoite avance",
+    )
+    assert [c["count"] for c in cands] == [2, 1]
+    assert cands[0]["pseudo"].startswith("PERS_")
+    assert cands[1]["pseudo"].startswith("PROJ_")
+    assert cands[0]["pseudo"] != cands[1]["pseudo"]
+    # déjà en table : plus aucun candidat (même pseudo pour toute la
+    # conversation, jamais de nouvelle proposition)
+    table = {c["term"]: {"pseudo": c["pseudo"], "type": c["type"]} for c in cands}
+    assert poc.pending_pseudonyms(
+        config, table, "Parle de Jean Dupont", "ProjetBoite encore"
+    ) == []
+
+
+def test_pending_pseudonyms_requires_switch_and_match():
+    """S4 : sans switch, ou sans terme détecté dans la question ni le
+    joint, aucun candidat : la validation inline reste réservée à ce
+    qui part réellement."""
+    config = {"pseudonymization_enabled": True,
+              "pseudonymization_terms": [{"term": "Jean Dupont", "type": "PERSONNE"}]}
+    assert poc.pending_pseudonyms(
+        {"pseudonymization_enabled": False, "pseudonymization_terms": [
+            {"term": "Jean Dupont", "type": "PERSONNE"}]},
+        {}, "Parle de Jean Dupont", "",
+    ) == []
+    assert poc.pending_pseudonyms(config, {}, "rien de sensible", "") == []
+
+
+def test_send_pseudo_candidates_show_block():
+    """S4 : en cloud avec la pseudonymisation activée, un message dont la
+    question contient un terme protégé passe OBLIGATOIREMENT par le bloc
+    inline (validation par terme AVANT envoi), même sans élément joint."""
+    config = {
+        "pseudonymization_enabled": True,
+        "pseudonymization_terms": [{"term": "ProjetBoite", "type": "PROJET"}],
+    }
+    app = _FakeSendApp(
+        backend="mistral", question="Ou en est ProjetBoite ?", config=config,
+    )
+    poc.ChatPoc._send(app)
+    assert len(app.blocks) == 1, "le bloc de validation S4 doit s'afficher"
+    assert not app.dispatched, "aucun envoi direct : le message attend le clic"
+    candidates = app.blocks[0][2]
+    assert len(candidates) == 1
+    assert candidates[0]["term"] == "ProjetBoite"
+    assert candidates[0]["pseudo"].startswith("PROJ_")
+
+
+def test_send_pseudo_disabled_no_candidates():
+    """S4 : switch OFF (défaut) : même un message chargé en termes
+    protégés part directement, sans bloc de pseudonymisation."""
+    app = _FakeSendApp(
+        backend="mistral", question="Ou en est ProjetBoite ?",
+        config={"pseudonymization_terms": [{"term": "ProjetBoite", "type": "PROJET"}]},
+    )
+    poc.ChatPoc._send(app)
+    assert not app.blocks
+    assert app.dispatched == [("Ou en est ProjetBoite ?", "mistral")]
+
+
+def test_resolve_inline_validation_fills_table_cloud_only():
+    """S4 : seuls les candidats COCHÉS d'une validation CLOUD entrent dans
+    la table de la conversation (le pseudo proposé devient définitif) ;
+    en local rien ne sort, la table n'est pas touchée."""
+
+    class _FakeVar:
+        def __init__(self, value):
+            self._value = value
+
+        def get(self):
+            return self._value
+
+    class _FakeResolveApp:
+        def __init__(self, checked):
+            self._busy = False
+            self._inline_bar = object()
+            self._inline_pseudo = [
+                {"candidate": {"term": "Jean Dupont", "type": "PERSONNE",
+                                "pseudo": "PERS_3F7A"}, "var": _FakeVar(True)},
+                {"candidate": {"term": "ProjetBoite", "type": "PROJET",
+                                "pseudo": "PROJ_9C21"}, "var": _FakeVar(checked)},
+            ]
+            self._pseudo_table = {}
+            self.notes = []
+            self.dispatched = []
+
+        def _append(self, text, tag):
+            self.notes.append(text)
+
+        def _cancel_inline_validation(self):
+            self._inline_bar = None
+            self._inline_pseudo = None
+
+        def _dispatch_send(self, user_text, backend):
+            self.dispatched.append((user_text, backend))
+
+    cloud = _FakeResolveApp(checked=False)
+    poc.ChatPoc._resolve_inline_validation(cloud, "question", "mistral")
+    assert set(cloud._pseudo_table) == {"Jean Dupont"}, (
+        "le candidat décoché ne doit PAS entrer dans la table"
+    )
+    assert cloud._pseudo_table["Jean Dupont"]["pseudo"] == "PERS_3F7A"
+    assert any("PERS_3F7A" in n for n in cloud.notes), (
+        "le remplacement validé est annoncé dans le fil"
+    )
+    assert cloud.dispatched == [("question", "mistral")]
+
+    local = _FakeResolveApp(checked=True)
+    poc.ChatPoc._resolve_inline_validation(local, "question", "ollama")
+    assert local._pseudo_table == {}, (
+        "en local rien ne sort : la table n'est pas remplie"
+    )
+    assert local.dispatched == [("question", "ollama")]
+
+
+def test_dispatch_send_pseudonymized_flow():
+    """S4 : source-scan du flux d'envoi pseudonymisé : la question et le
+    contexte partent pseudonymisés, la déclaration voyage dans le
+    dernier message user, l'historique garde le texte réel en local et
+    la version pseudonymisée en cloud_content."""
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert "apply_pseudonyms(user_text" in source, (
+        "la question envoyée au cloud doit être pseudonymisée"
+    )
+    assert "apply_pseudonyms(\n                    self.selected_text" in source, (
+        "le texte joint doit être pseudonymisé lui aussi"
+    )
+    assert "pseudo_notes=pseudo_notes" in source, (
+        "la déclaration des pseudonymes doit partir dans le payload"
+    )
+    assert "cloud_content=pseudo_user_text" in source, (
+        "l'historique doit garder la version cloud de la question"
+    )
+    assert "history_for_backend(self.history, backend, mode), backend" in source, (
+        "l'historique filtré passe par la vue API (cloud_content)"
+    )
+    assert "Envoi pseudonymisé au cloud" in source, (
+        "chaque envoi pseudonymisé doit être annoncé dans le fil"
+    )
+
+
+def test_dispatch_send_translates_reply_and_shows_failures():
+    """S4 : source-scan du retour : la réponse cloud est retraduite en
+    local, la version brute repart en cloud_content (cohérence du
+    modèle), et les échecs de remapping sont affichés en VISIBLE."""
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert "translate_pseudonyms(" in source, (
+        "la réponse du cloud doit être retraduite avant affichage"
+    )
+    assert "cloud_content=reply_cloud" in source, (
+        "la réponse brute (pseudonymes inclus) doit rester la version cloud"
+    )
+    assert "non retraduit" in source, (
+        "un échec de remapping doit être affiché, jamais silencieux"
+    )
+    assert "on_chunk=None if (images or pseudo_active) else on_chunk" in source, (
+        "pas de streaming quand la pseudonymisation est active : aucun "
+        "pseudonyme ne doit s'afficher avant la traduction"
+    )
+
+
+def test_settings_panel_pseudonymization_frame():
+    """S4 : le cadre Pseudonymisation des paramètres expose le switch
+    (persisté), la saisie de termes avec leur type, la suppression, et
+    tout est persisté dans la config."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "Pseudonymisation cloud (E09-v1)" in source, "cadre visible"
+    assert "pseudonymization_enabled=pseudo_var.get()" in source, (
+        "le switch est persisté dans la config"
+    )
+    assert "pseudonymization_terms=merged" in source, (
+        "les termes déclarés sont persistés dans la config"
+    )
+    assert "PSEUDO_TYPE_PREFIXES" in source, "choix du type parmi les types connus"
+    assert "rebuild_pseudo_terms()" in source, "la liste se reconstruit à chaque modif"

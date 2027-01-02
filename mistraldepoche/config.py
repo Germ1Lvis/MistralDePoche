@@ -32,6 +32,14 @@ DEFAULT_CONFIG = {
     # cloud. Valeur inconnue -> cloud_only (fail-safe, voir
     # poc.cloud_history_mode).
     "cloud_history_mode": "cloud_only",
+    # S4 (V1.4, ADR-25) : pseudonymisation déclarative v1 (tranche E09).
+    # Switch OFF par défaut : elle ne sert que pour les questions
+    # sensibles, jamais de surprise au premier envoi. terms = liste de
+    # {"term": ..., "type": ...} (PERSONNE, PROJET, SOCIETE, AUTRE).
+    # La table des codes est LOCALE et propre à chaque conversation :
+    # elle n'est volontairement PAS dans la config.
+    "pseudonymization_enabled": False,
+    "pseudonymization_terms": [],
 }
 
 CONFIG_FILENAME = "config.json"
