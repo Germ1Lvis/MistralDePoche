@@ -413,6 +413,7 @@ def test_new_conversation_clears_everything():
             self.entry = FakeEntry()
             self.images_label = FakeLabel()
             self.inline_cancelled = False
+            self.transparency_refreshed = 0
             # S4 (ADR-25) : table de pseudonymes vivante, pour vérifier
             # qu'elle meurt bien avec la conversation.
             self._pseudo_table = {
@@ -421,6 +422,10 @@ def test_new_conversation_clears_everything():
 
         def _refresh_images_label(self):
             self.images_label.configure(text=f"{len(self.attached_images)} image(s)")
+
+        def _refresh_transparency(self):
+            # S5 (ADR-27) : la ligne permanente doit suivre le nettoyage.
+            self.transparency_refreshed += 1
 
         def _append(self, text, tag=None):
             appended.append((text, tag))
@@ -444,6 +449,9 @@ def test_new_conversation_clears_everything():
     assert app._pseudo_table == {}, (
         "S4 : la table de pseudonymes doit mourir avec la conversation"
     )
+    assert app.transparency_refreshed >= 1, (
+        "S5 : la ligne de transparence doit se rafraîchir après le nettoyage"
+    )
 
 
 def test_forget_last_removes_last_exchange():
@@ -457,9 +465,14 @@ def test_forget_last_removes_last_exchange():
                 {"role": "user", "content": "Q2"},
                 {"role": "assistant", "content": "R2"},
             ]
+            self.transparency_refreshed = 0
 
         def _append(self, text, tag=None):
             appended.append(text)
+
+        def _refresh_transparency(self):
+            # S5 (ADR-27) : l'historique envoyé a diminué, la ligne suit.
+            self.transparency_refreshed += 1
 
     app = FakeApp()
     poc.ChatPoc._forget_last(app)
@@ -467,6 +480,9 @@ def test_forget_last_removes_last_exchange():
         "la derniere question et sa reponse doivent disparaitre de la memoire du modele"
     )
     assert any("retiré" in t for t in appended), "un message meta doit expliquer le retrait"
+    assert app.transparency_refreshed >= 1, (
+        "S5 : la ligne de transparence doit se rafraîchir après le retrait"
+    )
 
 
 def test_forget_last_on_empty_history():
@@ -1006,6 +1022,7 @@ class _FakeSwitchApp:
         self.appended = []
         self.local_btn = _FakeBackendBtn()
         self.cloud_btn = _FakeBackendBtn()
+        self.transparency_refreshed = 0
 
     def _append(self, text, tag):
         self.appended.append((text, tag))
@@ -1015,6 +1032,10 @@ class _FakeSwitchApp:
 
     def _refresh_backend_buttons(self):
         poc.ChatPoc._refresh_backend_buttons(self)
+
+    def _refresh_transparency(self):
+        # S5 (ADR-27) : le filtre cloud change avec le backend.
+        self.transparency_refreshed += 1
 
 
 def test_default_backend_is_local():
@@ -1064,6 +1085,9 @@ def test_switch_backend_to_cloud_persists(monkeypatch):
     assert not any("partent en ligne" in t for t in texts), (
         "le rappel en ligne est affiche par _send a chaque requete CLOUD,"
         " pas au basculement"
+    )
+    assert app.transparency_refreshed >= 1, (
+        "S5 : la ligne de transparence suit la bascule de backend"
     )
 
 
@@ -2823,3 +2847,270 @@ def test_settings_panel_mentions_fuzzy_detection():
     la détection des variantes proches (source-scan du libellé)."""
     source = inspect.getsource(poc.ChatPoc._open_models_panel)
     assert "faute de frappe" in source
+
+
+# ==================== S5 : transparence ligne + aperçu (ADR-27) ====================
+
+
+def test_transparency_line_shows_what_leaves():
+    """S5 : la ligne permanente affiche ce qui PART (filtre double
+    mémoire) : en cloud, « envoyés/total » rappelle que la mémoire
+    locale est plus riche ; sans contexte, « aucun contexte »."""
+    history = [
+        poc.history_entry("user", "Q cloud 1", "mistral"),
+        poc.history_entry("assistant", "R cloud 1", "mistral"),
+        poc.history_entry("user", "Q local", "ollama"),
+        poc.history_entry("assistant", "R local", "ollama"),
+        poc.history_entry("user", "Q cloud 2", "mistral"),
+    ]
+    line = poc.transparency_line(
+        "mistral", poc.CLOUD_HISTORY_CLOUD_ONLY, history, 0,
+    )
+    assert "☁️ CLOUD" in line
+    assert "aucun contexte" in line
+    assert "3/5 message(s)" in line
+
+
+def test_transparency_line_local_sees_everything():
+    """S5 : le local ne filtre jamais : total affiché sans fraction."""
+    history = [
+        poc.history_entry("user", "Q cloud", "mistral"),
+        poc.history_entry("user", "Q local", "ollama"),
+        poc.history_entry("assistant", "R", "ollama"),
+    ]
+    line = poc.transparency_line(
+        "ollama", poc.CLOUD_HISTORY_CLOUD_ONLY, history, 512,
+    )
+    assert "🖥️ LOCAL" in line
+    assert "contexte 512 car." in line
+    assert "historique 3 message(s)" in line
+    assert "/" not in line.split("historique")[1]
+
+
+def test_transparency_line_full_mode_no_fraction():
+    """S5 : en mode « tout partager », le cloud voit tout : pas de
+    fraction non plus."""
+    history = [
+        poc.history_entry("user", "Q cloud", "mistral"),
+        poc.history_entry("user", "Q local", "ollama"),
+    ]
+    line = poc.transparency_line("mistral", poc.CLOUD_HISTORY_FULL, history, 10)
+    assert "historique 2 message(s)" in line
+    assert "2/2" not in line
+
+
+def test_transparency_line_empty_state():
+    """S5 : état vide lisible : historique 0, aucun contexte."""
+    line = poc.transparency_line(
+        "mistral", poc.CLOUD_HISTORY_CLOUD_ONLY, [], 0,
+    )
+    assert "Prochain envoi" in line
+    assert "aucun contexte" in line
+    assert "historique 0 message(s)" in line
+    assert "clic" in line
+
+
+def test_transparency_preview_lists_all_parts():
+    """S5 : l'aperçu liste chaque élément qui part : prompt système
+    actif, historique envoyé avec les contenus, contexte joint,
+    images, et la note sur la question."""
+    history = [
+        poc.history_entry("user", "Q1", "mistral"),
+        poc.history_entry("assistant", "R1", "mistral"),
+    ]
+    lines = poc.transparency_preview_lines(
+        "mistral", poc.CLOUD_HISTORY_CLOUD_ONLY, history,
+        "contenu du fichier", "Sois bref.",
+    )
+    joined = "\n".join(lines)
+    assert "Aperçu de ce qui part au prochain envoi" in joined
+    assert "Prompt système actif" in joined and "Sois bref." in joined
+    assert "2 message(s) sur 2 en mémoire" in joined
+    assert "[user] Q1" in joined and "[assistant] R1" in joined
+    assert "Contexte joint (18 car.)" in joined and "contenu du fichier" in joined
+    assert "Images jointes : aucune" in joined
+    assert "s'ajoute à ces éléments" in joined
+
+
+def test_transparency_preview_shows_cloud_versions():
+    """S5 (fidélité E08) : pour le cloud, l'aperçu montre les versions
+    PSEUDONYMISÉES de l'historique (cloud_content), car ce sont elles
+    qui partent, pas les contenus locaux."""
+    history = [
+        poc.history_entry(
+            "user", "Ou en est ProjetBoite ?", "mistral",
+            cloud_content="Ou en est PROJ_9C21 ?",
+        ),
+    ]
+    lines = poc.transparency_preview_lines(
+        "mistral", poc.CLOUD_HISTORY_CLOUD_ONLY, history, "",
+        "Sois bref.",
+    )
+    joined = "\n".join(lines)
+    assert "PROJ_9C21" in joined
+    assert "ProjetBoite" not in joined
+
+
+def test_transparency_preview_respects_filter_and_empties():
+    """S5 : l'aperçu respecte le filtre (double mémoire : les échanges
+    locaux n'apparaissent pas) et annonce les absences honnêtement."""
+    history = [
+        poc.history_entry("user", "Q cloud", "mistral"),
+        poc.history_entry("user", "Q local", "ollama"),
+    ]
+    lines = poc.transparency_preview_lines(
+        "mistral", poc.CLOUD_HISTORY_CLOUD_ONLY, history, "",
+        "Sois bref.",
+    )
+    joined = "\n".join(lines)
+    assert "1 message(s) sur 2 en mémoire" in joined
+    assert "Q cloud" in joined
+    assert "Q local" not in joined
+    # état totalement vide : chaque section le dit
+    empty = poc.transparency_preview_lines(
+        "ollama", poc.CLOUD_HISTORY_CLOUD_ONLY, [], "", "Sois bref.",
+    )
+    empty_joined = "\n".join(empty)
+    assert "Historique envoyé : vide" in empty_joined
+    assert "Contexte joint : aucun" in empty_joined
+    assert "Images jointes : aucune" in empty_joined
+
+
+def test_transparency_preview_pseudo_notes_and_images():
+    """S5 : la déclaration des pseudonymes et les images jointes font
+    partie de ce qui part : l'aperçu les montre."""
+    history = [
+        poc.history_entry("user", "Q", "mistral"),
+    ]
+    lines = poc.transparency_preview_lines(
+        "mistral", poc.CLOUD_HISTORY_CLOUD_ONLY, history,
+        "contexte", "Sois bref.",
+        pseudo_notes=["Convention : PERS_3F7A = un nom de personne masqué."],
+        image_names=["capture.png"],
+    )
+    joined = "\n".join(lines)
+    assert "Déclaration des pseudonymes (1 ligne(s))" in joined
+    assert "PERS_3F7A = un nom de personne masqué" in joined
+    assert "Images jointes : capture.png" in joined
+
+
+def test_refresh_transparency_updates_label():
+    """S5 : _refresh_transparency écrit la ligne calculée dans le label
+    permanent (backend, mode, historique, contexte courants)."""
+
+    class FakeLabel:
+        def __init__(self):
+            self.configured = None
+
+        def config(self, **kwargs):
+            self.configured = kwargs.get("text")
+
+    class FakeApp:
+        def __init__(self):
+            self.backend = "mistral"
+            self.config = {}
+            self.history = [
+                poc.history_entry("user", "Q", "mistral"),
+                poc.history_entry("user", "Q locale", "ollama"),
+            ]
+            self.selected_text = "du texte"
+            self.transparency_label = FakeLabel()
+
+    app = FakeApp()
+    poc.ChatPoc._refresh_transparency(app)
+    assert app.transparency_label.configured == poc.transparency_line(
+        "mistral", poc.CLOUD_HISTORY_CLOUD_ONLY, app.history, 8,
+    )
+    assert "1/2 message(s)" in app.transparency_label.configured
+
+
+def test_refresh_transparency_tolerant_before_ui():
+    """S5 : avant la construction du label (appels pendant le
+    démarrage), le refresh ne lève pas."""
+
+    class FakeApp:
+        backend = "ollama"
+        config = {}
+        history = []
+        selected_text = ""
+
+    poc.ChatPoc._refresh_transparency(FakeApp())  # ne doit pas lever
+
+
+def test_show_transparency_preview_pseudonymizes_context():
+    """S5 : en cloud avec une table active, l'aperçu montre le contexte
+    TEL qu'il partirait (pseudonymisé) et la déclaration des codes :
+    fidélité E08, on ne montre pas la version locale."""
+
+    class FakeApp:
+        def __init__(self):
+            self.backend = "mistral"
+            self.config = {}
+            self.history = []
+            self.selected_text = "Le ProjetBoite avance"
+            self.attached_images = [{"name": "cap.png", "b64": "x"}]
+            self._pseudo_table = {
+                "ProjetBoite": {"pseudo": "PROJ_9C21", "type": "PROJET"},
+            }
+            self.appended = []
+
+        def _append(self, text, tag):
+            self.appended.append((text, tag))
+
+    app = FakeApp()
+    poc.ChatPoc._show_transparency_preview(app)
+    assert len(app.appended) == 1
+    text, tag = app.appended[0]
+    assert tag == "meta"
+    assert "PROJ_9C21" in text
+    assert "ProjetBoite" not in text
+    assert "cap.png" in text
+
+
+def test_show_transparency_preview_local_keeps_plain_context():
+    """S5 : en local, le contexte part tel quel (aucune
+    pseudonymisation locale) : l'aperçu montre le texte réel."""
+
+    class FakeApp:
+        def __init__(self):
+            self.backend = "ollama"
+            self.config = {}
+            self.history = []
+            self.selected_text = "Le ProjetBoite avance"
+            self.attached_images = []
+            self._pseudo_table = {
+                "ProjetBoite": {"pseudo": "PROJ_9C21", "type": "PROJET"},
+            }
+            self.appended = []
+
+        def _append(self, text, tag):
+            self.appended.append((text, tag))
+
+    app = FakeApp()
+    poc.ChatPoc._show_transparency_preview(app)
+    text, _tag = app.appended[0]
+    assert "Le ProjetBoite avance" in text
+
+
+def test_transparency_refresh_wired_to_state_changes():
+    """S5 : source-scan : le refresh de la ligne est branché sur chaque
+    événement qui change ce qui part (contexte, question envoyée, fin
+    de génération, bascule, mode d'historique), et le label est
+    cliquable vers l'aperçu."""
+    for name in (
+        "_set_context", "_switch_backend", "_new_conversation",
+        "_forget_last", "_open_models_panel",
+    ):
+        source = inspect.getsource(getattr(poc.ChatPoc, name))
+        assert "_refresh_transparency" in source, (
+            f"{name} doit rafraîchir la ligne de transparence"
+        )
+    send_source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert send_source.count("_refresh_transparency") >= 2, (
+        "_dispatch_send rafraîchit à l'entrée en mémoire puis à la fin"
+    )
+    build_source = inspect.getsource(poc.ChatPoc._build_ui)
+    assert "transparency_label" in build_source
+    assert "_show_transparency_preview" in build_source, (
+        "le clic sur la ligne ouvre l'aperçu complet"
+    )

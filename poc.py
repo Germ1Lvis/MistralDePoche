@@ -794,6 +794,85 @@ def history_for_api(history: list, backend: str) -> list:
     return out
 
 
+def transparency_line(backend: str, mode: str, history: list, context_len: int) -> str:
+    """S5 (V1.4, ADR-27) : ligne de transparence PERMANENTE.
+
+    Affiche en continu ce qui partira au prochain envoi : la longueur du
+    contexte joint et le nombre de messages d'historique ENVOYÉS
+    (history_for_backend, donc ce qui part réellement : en double
+    mémoire, le cloud ne voit que ses propres échanges). Quand le filtre
+    réduit l'envoi, le format « envoyés/total » rappelle que la mémoire
+    locale (🧹, ↩️) est plus riche que ce qui part. Le clic ouvre
+    l'aperçu complet (_show_transparency_preview)."""
+    label = "☁️ CLOUD" if backend == "mistral" else "🖥️ LOCAL"
+    sent = len(history_for_backend(history, backend, mode))
+    total = len(history)
+    context_part = f"contexte {context_len} car." if context_len else "aucun contexte"
+    if sent == total:
+        history_part = f"historique {sent} message(s)"
+    else:
+        history_part = f"historique {sent}/{total} message(s)"
+    return (
+        f"📤 Prochain envoi {label} : {context_part}, {history_part} "
+        "(clic : aperçu de ce qui part)"
+    )
+
+
+def transparency_preview_lines(
+    backend: str, mode: str, history: list, context_text: str,
+    system_prompt: str, pseudo_notes: list = None, image_names: list = None,
+) -> list:
+    """S5 (V1.4, ADR-27) : aperçu COMPLET de ce qui part au prochain envoi.
+
+    Liste chaque élément avec son contenu réel : prompt système actif,
+    historique envoyé (history_for_api : pour le cloud, les versions
+    pseudonymisées, cloud_content, car ce sont elles qui partent),
+    contexte joint (l'appelant passe le texte TEL qu'il partirait :
+    pseudonymisé si la table est active), déclaration des pseudonymes,
+    images jointes. La question s'ajoute au moment de l'envoi : elle
+    n'existe pas encore. Fidélité E08 : on montre ce qui part, pas la
+    version locale."""
+    label = "☁️ CLOUD" if backend == "mistral" else "🖥️ LOCAL"
+    lines = [f"📤 Aperçu de ce qui part au prochain envoi ({label}) :", ""]
+    lines.append(f"— Prompt système actif ({len(system_prompt)} car.) :")
+    lines.append(f"    {system_prompt}")
+    lines.append("")
+    send_history = history_for_api(
+        history_for_backend(history, backend, mode), backend
+    )
+    if send_history:
+        shown = (
+            f"— Historique envoyé ({len(send_history)} message(s)"
+            f" sur {len(history)} en mémoire) :"
+        )
+        lines.append(shown)
+        for message in send_history:
+            lines.append(f"    [{message['role']}] {message['content']}")
+    else:
+        lines.append("— Historique envoyé : vide")
+    lines.append("")
+    if context_text:
+        lines.append(f"— Contexte joint ({len(context_text)} car.) :")
+        lines.append('    """')
+        lines.append(f"    {context_text}")
+        lines.append('    """')
+    else:
+        lines.append("— Contexte joint : aucun")
+    lines.append("")
+    if pseudo_notes:
+        lines.append(f"— Déclaration des pseudonymes ({len(pseudo_notes)} ligne(s)) :")
+        lines.extend(f"    {note}" for note in pseudo_notes)
+        lines.append("")
+    names = list(image_names or [])
+    if names:
+        lines.append("— Images jointes : " + ", ".join(names))
+    else:
+        lines.append("— Images jointes : aucune")
+    lines.append("")
+    lines.append("(votre question s'ajoute à ces éléments au moment de l'envoi)")
+    return lines
+
+
 def backend_hint(backend: str, config: dict, reachable: bool = True) -> str:
     """Aide affichée quand aucune source Mistral n'est utilisable."""
     if backend == "mistral":
@@ -1468,6 +1547,18 @@ class ChatPoc(tk.Tk):
         self.images_label = tk.Label(tools, bg=BG, fg="#7b2d8b")
         self.images_label.pack(side="right")
 
+        # S5 (V1.4, ADR-27) : ligne de transparence PERMANENTE. Elle dit
+        # en continu ce qui part au prochain envoi (contexte, historique
+        # filtré) ; le clic affiche l'aperçu complet dans le fil.
+        self.transparency_label = tk.Label(
+            self, bg=BG, fg="#666", anchor="w", cursor="hand2",
+        )
+        self.transparency_label.pack(fill="x", padx=12, pady=(0, 2))
+        self.transparency_label.bind(
+            "<Button-1>", lambda _event: self._show_transparency_preview()
+        )
+        self._refresh_transparency()
+
         bottom = tk.Frame(self, bg=BG)
         bottom.pack(fill="x", padx=12, pady=(2, 10))
         self.entry = tk.Text(bottom, height=3, wrap="word", relief="solid", borderwidth=1)
@@ -1715,6 +1806,8 @@ class ChatPoc(tk.Tk):
         self._set_backend_label()
         self._refresh_backend_buttons()
         self._append(f"Backend : {BACKEND_LABELS[target]}{note}\n", "meta")
+        # S5 (ADR-27) : le backend change ce qui part (filtre cloud).
+        self._refresh_transparency()
 
     def _open_models_panel(self):
         """Panneau Modèles (ADR-9) : lecture S3 (modèles installés via GET
@@ -2239,6 +2332,9 @@ class ChatPoc(tk.Tk):
             else:
                 message = "Historique cloud : double mémoire ✔"
             save_setting(message, cloud_history_mode=history_var.get())
+            # S5 (ADR-27) : le filtre change le nombre de messages qui
+            # partent : la ligne permanente suit, sans fermer le panneau.
+            self._refresh_transparency()
 
         for value, label in HISTORY_FILTER_LABELS:
             tk.Radiobutton(
@@ -2412,11 +2508,45 @@ class ChatPoc(tk.Tk):
 
         _bind_wheel(window)
 
+    def _refresh_transparency(self):
+        """S5 (V1.4, ADR-27) : met à jour la ligne permanente. Tolérant
+        avant la construction du label (les appels peuvent venir de
+        _set_context pendant le démarrage)."""
+        label = getattr(self, "transparency_label", None)
+        if label is None:
+            return
+        label.config(text=transparency_line(
+            self.backend, cloud_history_mode(self.config), self.history,
+            len(self.selected_text or ""),
+        ))
+
+    def _show_transparency_preview(self):
+        """S5 (V1.4, ADR-27) : clic sur la ligne permanente : aperçu
+        COMPLET de ce qui part au prochain envoi, dans le fil (meta).
+        Fidélité E08 : le contexte est montré TEL qu'il partirait
+        (pseudonymisé si la table est active et qu'on part en cloud),
+        et l'historique affiche les versions cloud."""
+        mode = cloud_history_mode(self.config)
+        context_text = self.selected_text or ""
+        pseudo_notes = None
+        if self.backend == "mistral" and self._pseudo_table:
+            context_text = apply_pseudonyms(context_text, self._pseudo_table)
+            pseudo_notes = pseudo_declaration_lines(self._pseudo_table)
+        lines = transparency_preview_lines(
+            self.backend, mode, self.history, context_text,
+            effective_system_prompt(self.config), pseudo_notes,
+            [img["name"] for img in self.attached_images],
+        )
+        self._append("\n".join(lines) + "\n\n", "meta")
+
     def _set_context(self, text: str):
         self.ctx_text.configure(state="normal")
         self.ctx_text.delete("1.0", "end")
         self.ctx_text.insert("1.0", text)
         self.ctx_text.configure(state="disabled", bg=BG_DARK)
+        # S5 (ADR-27) : le contexte joint change ce qui part au prochain
+        # envoi : la ligne de transparence suit immédiatement.
+        self._refresh_transparency()
 
     def _apply_key(self):
         key = self.key_entry.get().strip()
@@ -2437,6 +2567,8 @@ class ChatPoc(tk.Tk):
         if self.backend == "ollama":
             hint = " (bouton ☁️ CLOUD débloqué : clic pour discuter en ligne)"
         self._append(f"Clé appliquée pour cette session → backend : {self.backend}{note}{hint}\n", "meta")
+        # S5 (ADR-27) : le backend effectif vient de changer.
+        self._refresh_transparency()
 
     def on_hotkey(self):
         _debug_trace("Ctrl+Alt+M : raccourci reçu")
@@ -2932,6 +3064,9 @@ class ChatPoc(tk.Tk):
             ))
         else:
             self.history.append(history_entry("user", user_text, backend))
+        # S5 (ADR-27) : l'historique vient de changer (la question entre
+        # en mémoire) : la ligne permanente suit.
+        self._refresh_transparency()
         self._append(f"{backend_badge(backend, model)}\n\n", "meta")
         self._append("✨ ", "assistant")
         self._append_thinking()
@@ -2959,6 +3094,10 @@ class ChatPoc(tk.Tk):
         def release_busy():
             if generation == self._generation:
                 self._busy = False
+                # S5 (ADR-27) : fin de génération = historique ou
+                # affichage susceptibles d'avoir changé : la ligne
+                # permanente se rafraîchit (toujours au fil principal).
+                self._refresh_transparency()
 
         def on_chunk(piece: str):
             if not first_token["seen"]:
@@ -3148,6 +3287,8 @@ class ChatPoc(tk.Tk):
                 "proposés à la prochaine validation)\n\n",
                 "meta",
             )
+        # S5 (ADR-27) : tout ce qui part vient d'être remis à zéro.
+        self._refresh_transparency()
         self.entry.focus_set()
 
     def _forget_last(self):
@@ -3188,6 +3329,8 @@ class ChatPoc(tk.Tk):
                 "reste ci-dessus mais ne sera jamais envoyé au modèle.\n\n",
                 "meta",
             )
+            # S5 (ADR-27) : l'historique envoyé a diminué.
+            self._refresh_transparency()
             return
         removed = 0
         while self.history and self.history[-1]["role"] == "assistant":
@@ -3204,6 +3347,8 @@ class ChatPoc(tk.Tk):
             "Le texte reste affiché ci-dessus, mais le modèle ne le verra plus.\n\n",
             "meta",
         )
+        # S5 (ADR-27) : l'historique envoyé a diminué.
+        self._refresh_transparency()
 
 
 def main() -> int:

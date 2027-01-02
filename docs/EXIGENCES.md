@@ -101,6 +101,12 @@ Cadrage V1.4 validé par Germain (01/01) : 6 stories, une par lot.
 - S5 : transparence : ligne permanente (contexte=N car., historique=N
   messages) + aperçu complet de ce qui part sur clic (arbitrage
   Germain : les deux).
+  Implémentée (ADR-27) : ligne permanente sous la conversation
+  (historique affiché = ce qui part, « envoyés/total » quand le
+  filtre réduit), aperçu complet dans le fil au clic (prompt
+  système, historique envoyé avec contenus réels, contexte joint,
+  déclaration des pseudonymes, images), refresh branché sur chaque
+  événement qui change l'envoi.
 - S6 : question isolée : envoi sans contexte ni historique en un clic.
 Hors périmètre V1.4 : auto-détection des entités (NER), pseudonymes
 générés automatiquement, prédiction d'impact : reste E09/V3.0.
