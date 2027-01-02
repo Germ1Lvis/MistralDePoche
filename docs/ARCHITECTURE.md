@@ -410,7 +410,6 @@ explicite, persisté dans config.json).
   contenu par une balise (pollue le texte envoyé et le contexte de
   tokens) ; envoyer la clé `backend` telle quelle (fuite + risque de
   rejet API).
-
 ### ADR-22 : filtre d'historique réglable (V1.4 S2)
 - Décision (cadrage E08 validé 01/01, arbitrage Germain) : deux modes
   d'historique pour les envois cloud, réglés dans les paramètres
@@ -443,6 +442,38 @@ explicite, persisté dans config.json).
   backend (deux structures à maintenir en phase, même défaut que
   l'alternative écartée en ADR-21) ; valeur inconnue -> `full`
   (fail-safe inversé : export silencieux).
+
+### ADR-23 : audit S3 - la validation inline du contexte texte existe déjà (V1.4)
+- Constat d'audit (02/01, avant d'implémenter S3) : le cœur de la story
+  est déjà livré par l'ADR-12 depuis V1.3. `online_elements_summary`
+  liste le TEXTE JOINT (sélection, .txt, .md, pdf : tout arrive dans
+  `selected_text`) au même titre que les images, et `_send` passe
+  OBLIGATOIREMENT par le bloc inline dès qu'un élément part en cloud.
+  Prouvé par tests comportementaux sur les 4 cas : cloud + contexte
+  (bloc affiché, aucun envoi direct), 2e envoi avec joint actif (le
+  bloc REVIENT : le contexte est refusionné dans chaque message, donc
+  l'obligation vaut à CHAQUE envoi), local + contexte (pas de bloc,
+  rien ne part en ligne), cloud sans contexte (envoi direct du texte
+  seul, rappel habituel).
+- Chemins audités, tous couverts : sélection Ctrl+Alt+M, clic droit
+  Explorateur et relais mono-instance (ADR-20 -> `_attach_file_path`),
+  bouton « Joindre » (.txt, .md, pdf -> `read_file_text` ->
+  `selected_text`), lancement avec sélection
+  (`ChatPoc(selected_text=...)`) ; il n'existe aucun appel de
+  `_dispatch_send` en dehors de `_send` et de la résolution du bloc.
+- Décision : S3 n'ajoute donc PAS de nouveau comportement, et
+  l'affirmation du journal du 02/01 (« le contexte texte part encore en
+  cloud sans validation ») était FAUSSE (corrigée). Ce qui manquait
+  était la PREUVE : les tests V1.3 ne vérifiaient que la présence du
+  mécanisme (source-scan) et la fonction pure ; un refactor silencieux
+  de `_send` aurait pu retirer l'obligation texte sans casser aucun
+  test. S3 est fermée par des tests comportementaux de non-régression
+  (obligation texte, bloc à chaque envoi, local sans bloc, texte seul
+  direct) + le scan exact de l'argument de contexte dans `_send`.
+- Alternatives écartées : réimplémenter une seconde validation (doublon
+  du mécanisme ADR-12) ; un réglage pour désactiver la validation
+  texte (l'arbitrage de Germain dit OBLIGATOIRE).
+
 
 ## Conventions imposées
 

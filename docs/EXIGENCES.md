@@ -79,6 +79,9 @@ Cadrage V1.4 validé par Germain (01/01) : 6 stories, une par lot.
   ou tout-part-mais-visible avec purge.
 - S3 : validation inline OBLIGATOIRE du contexte texte (sélection, .txt,
   .md) avant envoi cloud, comme pdf/image (arbitrage Germain).
+  Audit 02/01 (ADR-23) : déjà couverte par l'ADR-12 depuis V1.3, bloc à
+  CHAQUE envoi cloud tant que le joint est actif ; S3 fermée par des
+  tests comportementaux de non-régression (aucun nouveau comportement).
 - S4 : pseudonymisation déclarative v1 (tranche E09 avancée en V1.4) :
   switch OFF par défaut, table par conversation, pseudos générés par
   l'app (type + hexa court), déclaration de variables dans le contexte

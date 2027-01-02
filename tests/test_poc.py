@@ -2158,3 +2158,103 @@ def test_settings_panel_exposes_history_filter():
     assert "cloud_history_mode" in source
     assert "Double mémoire" in source
     assert "Tout partager" in source
+
+
+# --- V1.4 S3 (ADR-23) : validation inline OBLIGATOIRE du contexte texte ---
+
+class _FakeSendApp:
+    """Fake minimal pour _send : saisie, backend, contexte texte, capture
+    des appels (bloc inline vs envoi direct)."""
+
+    def __init__(self, backend="mistral", selected_text="", question="ma question"):
+        self.backend = backend
+        self.selected_text = selected_text
+        self.attached_images = []
+        self.blocks = []
+        self.dispatched = []
+        self.notes = []
+        self._busy = False
+        self._inline_bar = None
+
+        class _Entry:
+            def get(_self, a, b):
+                return question
+
+            def delete(_self, a, b):
+                pass
+
+        self.entry = _Entry()
+
+    def _append(self, text, tag):
+        self.notes.append(text)
+
+    def _show_inline_validation(self, user_text, elements):
+        self.blocks.append((user_text, list(elements)))
+
+    def _cancel_inline_validation(self):
+        pass
+
+    def _dispatch_send(self, user_text, backend):
+        self.dispatched.append((user_text, backend))
+
+
+def test_send_text_context_requires_inline_block_in_cloud():
+    """S3 : en CLOUD, un message avec un contexte texte SEUL (sélection,
+    .txt, .md : aucune image) passe OBLIGATOIREMENT par le bloc inline,
+    jamais par un envoi direct."""
+    app = _FakeSendApp(backend="mistral", selected_text="CONTENU SECRET")
+    poc.ChatPoc._send(app)
+    assert len(app.blocks) == 1, "le bloc de validation doit s'afficher"
+    assert not app.dispatched, "aucun envoi direct : le message attend le clic"
+    assert len(app.blocks[0][1]) == 1, "un seul élément partant : le texte joint"
+    assert "texte joint" in app.blocks[0][1][0]
+    assert f"{len('CONTENU SECRET')} caractères" in app.blocks[0][1][0]
+
+
+def test_send_text_context_block_repeats_on_followup():
+    """S3 : l'obligation vaut À CHAQUE envoi cloud tant que le joint est
+    actif (le contexte est refusionné dans chaque message, y compris les
+    questions de suite) : le bloc revient au 2e envoi."""
+    app = _FakeSendApp(backend="mistral", selected_text="CONTENU SECRET")
+    poc.ChatPoc._send(app)
+    poc.ChatPoc._send(app)
+    assert len(app.blocks) == 2, (
+        "le bloc doit réapparaître à CHAQUE envoi tant que le joint est actif"
+    )
+    assert not app.dispatched, "aucun envoi n'est parti sans validation"
+
+
+def test_send_text_context_local_goes_direct():
+    """En LOCAL, aucun bloc (rien ne part en ligne) : envoi local direct."""
+    app = _FakeSendApp(backend="ollama", selected_text="CONTENU SECRET")
+    poc.ChatPoc._send(app)
+    assert not app.blocks, "en local, rien à valider : pas de bloc"
+    assert app.dispatched == [("ma question", "ollama")]
+
+
+def test_send_text_only_cloud_goes_direct():
+    """Un message TEXTE SEUL en cloud part directement (avec le rappel
+    habituel) : la validation ne concerne que les éléments joints."""
+    app = _FakeSendApp(backend="mistral", selected_text="")
+    poc.ChatPoc._send(app)
+    assert not app.blocks
+    assert app.dispatched == [("ma question", "mistral")]
+
+
+def test_send_passes_context_length_to_elements_summary():
+    """Source-scan : _send passe bien la taille du contexte texte à
+    online_elements_summary ; l'obligation S3 (le TEXTE déclenche le
+    bloc) ne doit pas pouvoir régresser en silence."""
+    source = inspect.getsource(poc.ChatPoc._send)
+    assert 'online_elements_summary(image_names, len(self.selected_text or ""))' in source, (
+        "la taille du contexte texte doit alimenter le résumé d'éléments"
+    )
+
+
+def test_online_elements_summary_context_only():
+    """S3 : un contexte texte SEUL (aucune image) produit exactement une
+    ligne : le texte joint avec sa taille."""
+    lines = poc.online_elements_summary([], 500)
+    assert len(lines) == 1
+    assert "texte joint" in lines[0]
+    assert "500 caractères" in lines[0]
