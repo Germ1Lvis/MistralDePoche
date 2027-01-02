@@ -608,6 +608,46 @@ explicite, persisté dans config.json).
   rattrapent QUE casse et accents.
 
 
+### ADR-27 : transparence permanente, ligne + aperçu (V1.4 S5)
+
+- Contexte : Germain veut voir en permanence ce qui part (E08) :
+  la fenêtre affichait le contexte joint et l'historique comptait
+  dans les traces, mais RIEN ne disait, avant d'envoyer, combien
+  de messages et combien de caractères partiraient réellement,
+  surtout après le filtre S2 (double mémoire). Arbitrage Germain
+  du cadrage du 01/01 : ligne permanente ET aperçu complet sur
+  clic, les deux.
+- Décision : une ligne permanente `transparency_label` sous la
+  conversation (« 📤 Prochain envoi ☁️ CLOUD : contexte 0 car.,
+  historique 2/5 message(s) (clic : aperçu de ce qui part) »).
+  Le nombre d'historique affiché est TOUJOURS ce qui part
+  (`history_for_backend`) : en double mémoire, le format
+  « envoyés/total » rappelle que la mémoire locale (🧹, ↩️) est
+  plus riche que l'envoi ; sans filtre actif, pas de fraction.
+- Le clic ouvre l'aperçu COMPLET dans le fil (`transparency_preview_lines`,
+  tag meta) : prompt système actif (contenu), historique envoyé
+  message par message avec les contenus réels, contexte joint,
+  déclaration des pseudonymes, images jointes, et la note que la
+  question s'ajoute au moment de l'envoi.
+- Fidélité E08 : l'aperçu montre ce qui PART, pas la version
+  locale. Pour le cloud avec table active : le contexte affiché
+  est déjà pseudonymisé et l'historique montre les versions
+  cloud (`history_for_api` sur cloud_content). En local : rien
+  ne quitte la machine, le contexte et l'historique partent
+  tels quels, l'aperçu le reflète.
+- Branchements du refresh (`_refresh_transparency`) : construction
+  de l'UI, contexte joint modifié, question entrée en mémoire,
+  fin de génération (`release_busy` : toujours au fil principal),
+  bascule de backend, application d'une clé, 🧹 nouvelle
+  conversation, ↩️ retrait du dernier échange, changement du
+  mode d'historique dans les Paramètres. Tolérant avant la
+  construction du label (appels pendant le démarrage).
+- Limites assumées : l'aperçu est un cliché au moment du clic
+  (la question n'existe pas encore) ; la ligne se rafraîchit sur
+  événement, pas en continu pendant la frappe (le contexte joint
+  n'est pas éditable : le compteur de caractères reste juste).
+
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

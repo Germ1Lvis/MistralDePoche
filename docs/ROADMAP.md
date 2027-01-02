@@ -93,7 +93,11 @@ Cap : séparation nette contexte local / conversation. Contenu :
 - S4.1 (retour terrain S4, ADR-26) : détection floue : un accent
   oublié ou une coquille faisait passer le terme en clair alors que
   le modèle le reconnaissait ; Damerau-Levenshtein sur forme pliée,
-  tolérance par longueur, variantes affichées dans le bloc.
+  tolérance par longueur, variantes affichées dans le bloc. Mergée
+  (02/01, feu vert terrain 8/8).
+- S5 (implémentée, ADR-27) : transparence livrée : ligne permanente
+  sous la conversation (ce qui part réellement, « envoyés/total »
+  en double mémoire) + aperçu complet de ce qui part sur clic.
 - Pool : plusieurs conversations conservées (onglets, persistance).
 
 ## V1.5 « Confort » : ergonomie et persistance
