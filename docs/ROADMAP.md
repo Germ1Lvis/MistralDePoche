@@ -2,7 +2,9 @@
 
 Document vivant, tenu à jour à chaque jalon. Les exigences détaillées (avec
 priorités et difficultés) sont dans docs/EXIGENCES.md. Décisions de Germain
-du 28/12/2026 : bibliothèque avant ergonomie.
+du 28/12/2026 : bibliothèque avant ergonomie. Décision du 02/01/2027 :
+accès web maîtrisé avant confort (V1.5, puis V1.5.1, puis V1.5.2 si
+besoin).
 
 ## Principes (cadrage, non négociables)
 
@@ -109,15 +111,37 @@ Cap : séparation nette contexte local / conversation. Contenu :
   contexte ni historique, cloud comme local ; ligne et aperçu S5
   fidèles (« question isolée »), scan S4 maintenu sur la question,
   état de session jamais persisté.
+- LIVRÉE le 02/01/2027 : release v1.4 (APP_VERSION 1.4, titre
+  « MistralDePoche V1.4 », S1 à S6 toutes mergées, 301/301 tests).
 - Pool : plusieurs conversations conservées (onglets, persistance).
 
-## V1.5 « Confort » : ergonomie et persistance
+## V1.5 « Accès web maîtrisé » : le modèle peut chercher, je décide quand
+
+D'où vient ce jalon : exigence ouverte de Germain (02/01/2027) : l'API
+chat ne navigue PAS sur le web ; pour dépasser la coupure d'entraînement
+du modèle (données récentes, faits précis), il faut un accès web
+PONCTUEL et maîtrisé. Arbitrage Germain 02/01 : ce jalon passe AVANT
+le confort (l'ancien jalon V1.5 « Confort » devient V1.5.1).
+
+Cap : fiabilité de l'information sans perte de maîtrise. À cadrer avec
+Germain avant implémentation (rôle PM), points ouverts :
+- Source de recherche : API de recherche web (Brave, Tavily...) ou
+  SearXNG auto-hébergé, ou sites/docs précis ; noté par Germain
+  lui-même : l'envoi de mots-clés de requête à un fournisseur tiers
+  est un point de vulnérabilité à rendre visible.
+- Déclenchement : validation explicite PAR REQUÊTE, philosophie E08
+  (jamais de requête web silencieuse), ligne de transparence dédiée.
+- Intégration : le résultat rejoint le contexte de la question avec sa
+  source affichée ; pas d'ingestion silencieuse de page entière.
+- Local d'abord si possible (SearXNG local, cache des résultats).
+- Jalon détaillé (stories, exigence E14 dans EXIGENCES.md) après
+  cadrage avec Germain.
+
+## V1.5.1 « Confort » : ergonomie et persistance
 
 Cap : aucun. Difficulté moyenne, itérative sur captures. Contenu :
 - E05 : refonte graphique : contexte rapproché de la saisie (esprit « + » de
   Mistral chat), volet clé cachable, passes d'arrangement définies ensemble.
-- E06 : clé persistante entre sessions, stockage chiffré (DPAPI Windows),
-  jamais en clair.
 - E11b : thème clair / sombre.
 - E11c : limites machine, en version honnête : priorité de processus basse
   pour l'inférence (l'analyse cède le CPU, réponse plus lente mais poste
@@ -127,10 +151,21 @@ Cap : aucun. Difficulté moyenne, itérative sur captures. Contenu :
   son discret de fin de réponse.
 - Pool : bouton Réessayer, choix de l'agent dans l'exe.
 
+## V1.5.2 « Clé chiffrée » : clé persistante entre sessions, jamais en clair
+
+Cap : confidentialité au repos. Arbitrage Germain 02/01 : sorti du lot
+confort pour avancer seul si besoin.
+- E06 : clé API persistée entre sessions, stockage chiffré via DPAPI
+  Windows (CryptProtectData, lié au compte utilisateur : aucun secret
+  maître à retenir, illisible pour un autre compte ou un voleur de
+  fichier ; limite assumée : pas une protection contre un malware qui
+  tourne déjà EN TANT QUE l'utilisateur). Aujourd'hui : setx/registre
+  ou config.json en clair.
+
 ## V2.0 « L'assistant de poste » : toujours là, bien intégré
 
 D'où vient ce jalon : il ne vient PAS des exigences E01-E10 (servies par
-V1.1 à V1.5), mais du cadrage d'ORIGINE du projet (avant le POC : prompts
+V1.1 à V1.5.x), mais du cadrage d'ORIGINE du projet (avant le POC : prompts
 contextuels par application, injection dans la sélection) et des idées
 notées dans le README (tray, Word, extension navigateur). C'est la version
 « qui fait tout » demandée au départ : l'assistant devient un organisme
