@@ -143,6 +143,12 @@ Découpée honnêtement selon la faisabilité réelle :
   (combien de temps le modèle reste chargé en RAM après une réponse ; à 0
   la RAM est rendue immédiatement, au prix d'un rechargement à la question
   suivante). Placé en V1.2 avec le panneau modèles.
+- **S3.5 - Panneau Paramètres défilant (V1.4, ADR-24)** : imposé par
+  Germain le 02/01 (retour terrain S3 : le panneau « prend trop de
+  place en hauteur, ce qui cache les derniers » cadres). Le contenu
+  vit dans un canvas défilant, la fenêtre est capée à la hauteur de
+  l'écran, molette et ascenseur atteignent tout. Onglets et volets
+  dépliables écartés pour l'instant (voir ADR-24).
 - **E11e - Réglages d'interface (shortlist validée par Germain)** :
   taille de police, mémorisation de la position et de la taille de la
   fenêtre entre les lancements, son discret de fin de réponse.

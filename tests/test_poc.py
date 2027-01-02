@@ -1375,11 +1375,13 @@ def test_cloud_notice_no_longer_claims_local_images():
 
 def test_settings_button_and_panel_renamed():
     """Retour terrain 31/12 : le panneau s'appelle Paramètres (bouton et
-    titre) ; il couvre modèles, rôles, réglages et menu contextuel."""
+    titre) ; il couvre modèles, rôles, réglages et menu contextuel.
+    S3.5 (ADR-24) : le Toplevel s'appelle désormais window, le contenu
+    vit dans la frame panel embarquée dans le canvas défilant."""
     build_source = inspect.getsource(poc.ChatPoc._build_ui)
     assert "⚙️ Paramètres" in build_source, "bouton renommé Paramètres"
     panel_source = inspect.getsource(poc.ChatPoc._open_models_panel)
-    assert 'panel.title("Paramètres")' in panel_source, "titre du panneau"
+    assert 'window.title("Paramètres")' in panel_source, "titre du panneau"
 
 
 def test_attach_image_message_is_mode_aware():
@@ -2258,3 +2260,36 @@ def test_online_elements_summary_context_only():
     assert len(lines) == 1
     assert "texte joint" in lines[0]
     assert "500 caractères" in lines[0]
+
+
+# --- V1.4 S3.5 (ADR-24) : panneau Paramètres défilant ---
+
+def test_settings_panel_is_scrollable():
+    """S3.5 : le panneau Paramètres vit dans un canvas défilant (le
+    Toplevel seul coupait les derniers cadres en bas d'écran)."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "tk.Canvas(window" in source, "canvas de défilement"
+    assert "tk.Scrollbar(window" in source, "ascenseur vertical"
+    assert "yscrollcommand" in source
+    assert "panel = tk.Frame(canvas" in source, (
+        "le contenu (cadres, boutons) est embarqué dans le canvas"
+    )
+
+
+def test_settings_panel_height_capped_to_screen():
+    """S3.5 : la fenêtre est dimensionnée après construction puis capée
+    à la hauteur de l'écran : plus de cadres inaccessibles."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "update_idletasks" in source, "mesure après construction du contenu"
+    assert "winfo_screenheight" in source, "caper à la hauteur de l'écran"
+
+
+def test_settings_panel_mousewheel_bound():
+    """S3.5 : la molette fait défiler le panneau (Windows et Linux),
+    sans assertion OS en dur."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert '"<MouseWheel>"' in source, "molette Windows"
+    assert '"<Button-4>"' in source and '"<Button-5>"' in source, (
+        "molette Linux (X11)"
+    )
+    assert "_bind_wheel(window)" in source, "liaison récursive de tous les widgets"
