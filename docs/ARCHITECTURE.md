@@ -686,6 +686,46 @@ explicite, persisté dans config.json).
   envoi, comme pour la question.
 
 
+### ADR-29 : question isolée (V1.4 S6)
+
+- Besoin (E08, cadrage 01/01) : « envoi sans contexte ni
+  historique en un clic » : poser une question nue, sans que le
+  contexte joint ni la conversation n'influencent la réponse ni
+  ne partent.
+- Décision : bouton « 📍 Question isolée » dans la barre outils,
+  toggle STICKY. Armé, CHAQUE envoi (cloud comme local) part
+  avec un historique VIDE et sans contexte joint ; le 2e clic
+  rétablit le comportement normal. Sticky par prudence E08 : un
+  désarmement automatique après un envoi risquerait de repartager
+  l'historique sans décision explicite ; l'état se voit sur le
+  bouton (label + couleur), dans le fil (annonce à chaque
+  bascule) et sur la ligne S5.
+- Pourquoi les DEUX backends : contrairement au filtre ADR-22
+  (asymétrique par design : retirer de la mémoire locale ne
+  protège rien), S6 exprime une intention sur la RÉPONSE (une
+  question nue, non influencée par la conversation), qui vaut
+  aussi pour le local.
+- Cohérences :
+  1. Validation inline S3/S1 : le contexte ne partant pas, il ne
+     déclenche plus le bloc en mode isolé ; une image jointe
+     déclenche toujours le sien (elle part).
+  2. Scan S4 : seul le texte qui part est scanné, donc la
+     question seule ; les termes DÉJÀ en table continuent de
+     coder la question (même règle que ADR-25).
+  3. Transparence S5 : la ligne affiche « question isolée
+     (aucun contexte, aucun historique) » ; l'aperçu montre
+     l'envoi réel : historique vide, contexte absent, ligne
+     dédiée (fidélité E08 : jamais de compteur d'éléments qui ne
+     partiraient pas).
+  4. Mémoire : l'échange isolé reste ensuite en mémoire et suit
+     les règles habituelles du filtre (ADR-22) : l'isolation
+     porte sur l'envoi, pas sur la mémoire.
+  5. Trace debug : « question isolée (aucun historique envoyé) »
+     pour le diagnostic terrain.
+- État de session uniquement : jamais persisté dans config.json
+  (impact config : AUCUN).
+
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non
