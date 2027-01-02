@@ -28,6 +28,8 @@ Usage : MistralDePoche.exe [--text "..."] [--no-capture] [--install-menu]
 
 import argparse
 import os
+import random
+import re
 import subprocess
 import sys
 import threading
@@ -294,16 +296,26 @@ def update_models_confirm(names: list) -> str:
     )
 
 
-def history_entry(role: str, content: str, backend: str) -> dict:
+def history_entry(role: str, content: str, backend: str, cloud_content: str = "") -> dict:
     """S1 (V1.4, ADR-21) : un échange mémorisé porte le backend qui l'a
     traité. Cette métadonnée est LOCALE : build_messages ne fait passer
-    que role et content vers l'API."""
-    return {"role": role, "content": content, "backend": backend}
+    que role et content vers l'API.
+
+    S4 (V1.4, ADR-25) : cloud_content = version PSEUDONYMISÉE de
+    l'échange pour le cloud, stockée localement. content garde le
+    texte réel (affichage, mémoire locale, copie) ; seule la vue API
+    du cloud (history_for_api) lit cloud_content. Vide = échange non
+    pseudonymisé, la clé n'est même pas posée.
+    """
+    entry = {"role": role, "content": content, "backend": backend}
+    if cloud_content and cloud_content != content:
+        entry["cloud_content"] = cloud_content
+    return entry
 
 
 def build_messages(
     selected_text: str, history: list, user_text: str, images: list = None,
-    system_prompt: str = None,
+    system_prompt: str = None, pseudo_notes: list = None,
 ) -> list:
     """Construit la liste de messages envoyée au backend.
 
@@ -337,6 +349,14 @@ def build_messages(
         {"role": m["role"], "content": m["content"]} for m in history
     )
     user_content = user_text
+    # S4 (V1.4, ADR-25) : la déclaration des pseudonymes voyage dans le
+    # DERNIER message user, comme le contexte joint (un message system
+    # supplémentaire n'est pas honoré par l'API, et le premier est ignoré
+    # dès que l'historique grandit : même constat que le contexte).
+    # Elle part à CHAQUE envoi cloud tant que la table est active : les
+    # pseudonymes des échanges précédents doivent rester déclarés.
+    if pseudo_notes:
+        user_content += "\n\n" + "\n".join(pseudo_notes)
     if selected_text:
         user_content += (
             "\n\nTexte joint par l'utilisateur (contenu du fichier ou sélection) :\n"
@@ -384,6 +404,235 @@ def history_for_backend(history: list, backend: str, mode: str) -> list:
     if backend != "mistral" or mode == CLOUD_HISTORY_FULL:
         return list(history)
     return [m for m in history if m.get("backend") == "mistral"]
+
+
+# S4 (V1.4, ADR-25) : pseudonymisation déclarative v1 (tranche E09).
+# Préfixes des pseudonymes par type d'entité : le pseudo = préfixe + "_"
+# + 4 hexa majuscules (ex PERS_3F7A). Type + hexa plutôt qu'un hexa nu :
+# plus robuste pour la tokenisation du modèle, et la déclaration envoyée
+# dans le contexte préserve le TYPE de l'entité (personne, projet...)
+# sans jamais sa valeur.
+PSEUDO_TYPE_PREFIXES = [
+    ("PERSONNE", "PERS"),
+    ("PROJET", "PROJ"),
+    ("SOCIETE", "SOC"),
+    ("AUTRE", "VAR"),
+]
+PSEUDO_TYPE_LABELS = {
+    "PERSONNE": "un nom de personne",
+    "PROJET": "un nom de projet",
+    "SOCIETE": "un nom de société",
+    "AUTRE": "un terme masqué",
+}
+PSEUDO_HEX_CHARS = "0123456789ABCDEF"
+
+
+def pseudonymization_enabled(config: dict) -> bool:
+    """S4 (ADR-25) : la pseudonymisation des envois cloud est-elle activée ?
+
+    OFF par défaut (elle ne sert que pour les questions sensibles) ;
+    toute valeur autre que le booléen True dans config.json -> False :
+    jamais d'envoi pseudonymisé (ni de bloc de validation) sur une
+    faute de frappe ou une valeur exotique.
+    """
+    return config.get("pseudonymization_enabled", False) is True
+
+
+def declared_terms(config: dict) -> list:
+    """S4 (ADR-25) : termes protégés déclarés dans les réglages, normalisés.
+
+    config["pseudonymization_terms"] = liste de {"term": ..., "type": ...}.
+    Normalisation : termes vides ignorés, type inconnu -> "AUTRE", doublons
+    insensibles à la casse fusionnés (le dernier type déclaré gagne).
+    Retourne des dicts {"term", "type"} dans l'ordre de déclaration.
+    """
+    raw = config.get("pseudonymization_terms") or []
+    if not isinstance(raw, list):
+        return []
+    known = {t for t, _p in PSEUDO_TYPE_PREFIXES}
+    seen = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        term = str(item.get("term", "")).strip()
+        if not term:
+            continue
+        kind = str(item.get("type", "AUTRE")).strip().upper()
+        if kind not in known:
+            kind = "AUTRE"
+        key = term.lower()
+        if key in seen:
+            seen[key]["type"] = kind  # doublon : le dernier type déclaré gagne
+        else:
+            seen[key] = {"term": term, "type": kind}  # 1re casse déclarée conservée
+    return list(seen.values())
+
+
+def pseudo_prefix(kind: str) -> str:
+    """S4 : préfixe de pseudonyme pour un type d'entité (AUTRE si inconnu)."""
+    for known, prefix in PSEUDO_TYPE_PREFIXES:
+        if kind == known:
+            return prefix
+    return "VAR"
+
+
+def generate_pseudo(kind: str, taken: set) -> str:
+    """S4 : génère un pseudonyme unique (préfixe + 4 hexa majuscules).
+
+    taken = ensemble des pseudos déjà attribués dans la conversation :
+    la boucle évite une collision (16^4 = 65 536 combinaisons par
+    préfixe, le tirage finira par tomber sur un code libre).
+    """
+    prefix = pseudo_prefix(kind)
+    while True:
+        code = "".join(random.choice(PSEUDO_HEX_CHARS) for _ in range(4))
+        candidate = f"{prefix}_{code}"
+        if candidate not in taken and candidate.upper() not in {
+            p.upper() for p in taken
+        }:
+            return candidate
+
+
+def _term_pattern(term: str):
+    """S4 : regex de repérage d'un terme, insensible à la casse, bornée par
+    des frontières de mot Unicode (pas de remplacement au milieu d'un mot
+    plus long ; les accents sont gérés par le mode str par défaut)."""
+    return re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)", re.IGNORECASE)
+
+
+def apply_pseudonyms(text: str, table: dict) -> str:
+    """S4 : remplace chaque terme de la table par son pseudonyme.
+
+    table = {terme: {"pseudo": ..., "type": ...}} (par conversation).
+    Insensible à la casse, toutes les occurrences, le reste est
+    laissé tel quel. Le texte sans aucun terme détecté revient
+    inchangé (aucune trace, aucun reshape).
+    """
+    for term in sorted(table, key=len, reverse=True):
+        text = _term_pattern(term).sub(table[term]["pseudo"], text)
+    return text
+
+
+def pending_pseudonyms(config: dict, table: dict, user_text: str, context_text: str) -> list:
+    """S4 (V1.4, ADR-25) : candidats de pseudonymisation pour ce message.
+
+    Un candidat = terme déclaré dans les réglages, switch activé,
+    détecté dans la question OU le texte joint (sélection/fichier)
+    et pas encore dans la table de la conversation. Le pseudo est
+    PROPOSÉ ici (le bloc de validation l'affiche) mais n'entre
+    dans la table qu'au clic de validation : un candidat décoché
+    ou un envoi local ne réserve rien. Retourne une liste de
+    dicts {"term", "type", "pseudo", "count"} (count = occurrences
+    cumulées dans la question et le texte joint).
+    """
+    if not pseudonymization_enabled(config):
+        return []
+    texts = [t for t in (user_text, context_text) if t]
+    if not texts:
+        return []
+    candidates = []
+    taken = {entry["pseudo"] for entry in table.values()}
+    for declared in declared_terms(config):
+        term = declared["term"]
+        if term in table:
+            continue  # déjà attribué : même pseudo pour toute la conversation
+        count = sum(len(_term_pattern(term).findall(t)) for t in texts)
+        if not count:
+            continue
+        candidates.append({
+            "term": term,
+            "type": declared["type"],
+            "pseudo": generate_pseudo(declared["type"], taken),
+            "count": count,
+        })
+        taken.add(candidates[-1]["pseudo"])
+    return candidates
+
+
+def pseudo_declaration_lines(table: dict) -> list:
+    """S4 : déclaration des pseudonymes pour le contexte envoyé au cloud.
+
+    Ne révèle JAMAIS la valeur réelle : chaque ligne dit que le code
+    désigne un TYPE d'entité (nom de personne, nom de projet), rien de
+    plus. Envoyée dans le DERNIER message user (même constat que le
+    contexte joint : un message system séparé ou fusionné n'est pas
+    honoré par le modèle dès que l'historique grandit).
+    """
+    lines = []
+    for term, entry in table.items():
+        label = PSEUDO_TYPE_LABELS.get(entry["type"], PSEUDO_TYPE_LABELS["AUTRE"])
+        lines.append(f"{entry['pseudo']} est un pseudonyme désignant {label}.")
+    if not lines:
+        return []
+    return [
+        "Notes de pseudonymisation de l'utilisateur : les codes suivants "
+        "sont des pseudonymes ; utilise-les tels quels dans ta réponse :",
+        *lines,
+    ]
+
+
+def translate_pseudonyms(reply: str, table: dict) -> tuple:
+    """S4 : traduction inverse au retour du cloud.
+
+    Retraduit chaque pseudonyme en terme réel : le remplacement tolère
+    les petites variations du modèle (casse, séparateur oublié :
+    PERS_3F7A, pers 3f7a, PERS-3F7A, PERS3F7A). Retourne (texte_traduit,
+    echecs) où echecs = liste des traces de codes détectées dans le
+    texte traduit mais non remplacées : la DÉTECTION est plus large
+    que la traduction (jusqu'à 2 caractères quelconques non
+    alphanumériques entre le préfixe et l'hexa, ex « PERS.3F7A »),
+    sinon un remplacement raté serait aussi indétectable. L'app
+    affiche chaque échec en VISIBLE, jamais de raté silencieux.
+    """
+    def _patterns(pseudo):
+        cut = pseudo.rindex("_")
+        head, tail = pseudo[:cut], pseudo[cut + 1:]
+        strict = re.compile(
+            re.escape(head) + r"[\s_-]?" + re.escape(tail), re.IGNORECASE
+        )
+        large = re.compile(
+            re.escape(head) + r"[^A-Za-z0-9]{0,2}" + re.escape(tail),
+            re.IGNORECASE,
+        )
+        return strict, large
+
+    translated = reply
+    entries = sorted(
+        table.items(),
+        key=lambda pair: len(pair[1]["pseudo"]), reverse=True,
+    )
+    for term, entry in entries:
+        strict, _large = _patterns(entry["pseudo"])
+        translated = strict.sub(term, translated)
+    failures = []
+    for term, entry in entries:
+        _strict, large = _patterns(entry["pseudo"])
+        match = large.search(translated)
+        if match:
+            failures.append({
+                "pseudo": entry["pseudo"], "term": term,
+                "seen": match.group(0),
+            })
+    return translated, failures
+
+
+def history_for_api(history: list, backend: str) -> list:
+    """S4 (ADR-25) : vue de l'historique à envoyer à l'API.
+
+    Pour le cloud, chaque entrée pseudonymisée porte sa version
+    pseudonymisée dans la clé locale "cloud_content" : c'est elle qui
+    repart (le terme réel ne re-quitte JAMAIS la machine, même si le
+    switch est coupé ou la table purgée en cours de conversation).
+    Les autres backends reçoivent le contenu d'affichage. Retourne
+    une copie de dicts ne contenant que role et content.
+    """
+    out = []
+    for m in history:
+        content = m["content"]
+        if backend == "mistral" and m.get("cloud_content"):
+            content = m["cloud_content"]
+        out.append({"role": m["role"], "content": content})
+    return out
 
 
 def backend_hint(backend: str, config: dict, reachable: bool = True) -> str:
@@ -898,6 +1147,14 @@ class ChatPoc(tk.Tk):
         # concurrents laissaient la 1re réponse figée sur « Je réfléchis... ».
         self._busy = False
         self._generation = 0
+        # S4 (V1.4, ADR-25) : table de pseudonymes de la conversation
+        # COURANTE, {terme: {"pseudo": ..., "type": ...}}. Elle vit en
+        # mémoire locale uniquement, meurt avec la conversation
+        # (🧹) : nouvelle conversation = nouveaux codes, l'ancienne
+        # table ne quitte jamais la machine. Les candidats en attente
+        # de validation inline (bloc S4) sont dans _inline_pseudo.
+        self._pseudo_table: dict = {}
+        self._inline_pseudo = None
         # ADR-20 : relais des 2e lancements (mono-instance) ; l'erreur du
         # poll n'est affichée qu'une fois par changement.
         self._relay_last_error = ""
@@ -1830,6 +2087,116 @@ class ChatPoc(tk.Tk):
                 command=persist_history_mode, bg=BG, anchor="w",
             ).pack(side="left", padx=(0, 8))
 
+        # --- S4 (ADR-25, V1.4) : pseudonymisation déclarative v1 ---
+        pseudo_frame = tk.LabelFrame(
+            panel, text="Pseudonymisation cloud (E09-v1)", bg=BG, fg="#555"
+        )
+        pseudo_frame.pack(fill="x", padx=10, pady=(0, 8))
+        tk.Label(
+            pseudo_frame, bg=BG, fg="#666", anchor="w", wraplength=560,
+            justify="left",
+            text=(
+                "Avant un envoi cloud, les termes protégés ci-dessous sont "
+                "remplacés par des codes (ex PERS_3F7A) déclarés au modèle "
+                "comme noms masqués ; sa réponse est retraduite en local, "
+                "les échecs de traduction sont affichés. Chaque remplacement "
+                "se valide terme par terme avant l'envoi. La table des codes "
+                "est propre à chaque conversation (🧹)."
+            ),
+        ).pack(fill="x", padx=6, pady=(2, 0))
+        pseudo_switch_row = tk.Frame(pseudo_frame, bg=BG)
+        pseudo_switch_row.pack(fill="x", padx=6, pady=(0, 4))
+        pseudo_var = tk.BooleanVar(value=pseudonymization_enabled(self.config))
+
+        def persist_pseudo_switch():
+            state = "activée" if pseudo_var.get() else "désactivée"
+            save_setting(
+                f"Pseudonymisation {state} ✔",
+                pseudonymization_enabled=pseudo_var.get(),
+            )
+
+        tk.Checkbutton(
+            pseudo_switch_row,
+            text="Activer la pseudonymisation des envois cloud",
+            variable=pseudo_var, command=persist_pseudo_switch, bg=BG,
+            anchor="w",
+        ).pack(side="left")
+
+        def pseudo_terms_now():
+            return declared_terms(self.config)
+
+        def rebuild_pseudo_terms():
+            for child in terms_rows.winfo_children():
+                child.destroy()
+            items = pseudo_terms_now()
+            if not items:
+                tk.Label(
+                    terms_rows, text="(aucun terme protégé pour l'instant)",
+                    bg=BG, fg="#999", anchor="w",
+                ).pack(fill="x", padx=(16, 0))
+            for item in items:
+                row = tk.Frame(terms_rows, bg=BG)
+                row.pack(fill="x", padx=(16, 0), pady=1)
+                tk.Label(
+                    row, text=f"« {item['term']} » ({item['type'].lower()})",
+                    bg=BG, fg="#666", anchor="w",
+                ).pack(side="left")
+                tk.Button(
+                    row, text="✖", relief="groove", cursor="hand2",
+                    command=lambda term=item["term"]: remove_pseudo_term(term),
+                ).pack(side="left", padx=(6, 0))
+
+        def remove_pseudo_term(term):
+            remaining = [
+                e for e in pseudo_terms_now()
+                if e["term"].lower() != term.lower()
+            ]
+            save_setting(
+                "Terme retiré ✔",
+                pseudonymization_terms=[
+                    {"term": e["term"], "type": e["type"]} for e in remaining
+                ],
+            )
+            rebuild_pseudo_terms()
+
+        terms_rows = tk.Frame(pseudo_frame, bg=BG)
+        terms_rows.pack(fill="x", padx=6, pady=(0, 4))
+
+        pseudo_add_row = tk.Frame(pseudo_frame, bg=BG)
+        pseudo_add_row.pack(fill="x", padx=6, pady=(0, 6))
+        pseudo_term_entry = tk.Entry(pseudo_add_row)
+        pseudo_term_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        pseudo_type_var = tk.StringVar(value="PERSONNE")
+        tk.OptionMenu(
+            pseudo_add_row, pseudo_type_var,
+            *[t for t, _p in PSEUDO_TYPE_PREFIXES],
+        ).pack(side="left", padx=(0, 6))
+
+        def add_pseudo_term():
+            term = pseudo_term_entry.get().strip()
+            if not term:
+                status_label.config(text="Saisis d'abord un terme à protéger.")
+                return
+            existing = pseudo_terms_now()
+            if any(e["term"].lower() == term.lower() for e in existing):
+                status_label.config(text="Ce terme est déjà dans la liste.")
+                return
+            merged = [
+                {"term": e["term"], "type": e["type"]} for e in existing
+            ] + [{"term": term, "type": pseudo_type_var.get()}]
+            save_setting(
+                f"Terme « {term} » protégé ✔",
+                pseudonymization_terms=merged,
+            )
+            pseudo_term_entry.delete(0, "end")
+            rebuild_pseudo_terms()
+
+        tk.Button(
+            pseudo_add_row, text="➕ Protéger ce terme", relief="groove",
+            cursor="hand2", command=add_pseudo_term,
+        ).pack(side="left")
+        rebuild_pseudo_terms()
+
         # --- Menu contextuel S6 : le bouton quitte la barre principale
         # (retour terrain 31/12), il vit dans les paramètres. ---
         if IS_WINDOWS:
@@ -2165,30 +2532,65 @@ class ChatPoc(tk.Tk):
         # directement, avec le rappel habituel.
         image_names = [img["name"] for img in self.attached_images]
         elements = online_elements_summary(image_names, len(self.selected_text or ""))
-        if self.backend == "mistral" and elements:
-            self._show_inline_validation(user_text, elements)
+        # S4 (V1.4, ADR-25) : en cloud avec la pseudonymisation activée,
+        # les termes protégés détectés dans la question (ou le texte
+        # joint) passent par le bloc de validation inline : un toggle
+        # par terme AVANT l'envoi, jamais de remplacement silencieux.
+        pseudo_candidates = pending_pseudonyms(
+            self.config, self._pseudo_table, user_text, self.selected_text
+        )
+        if self.backend == "mistral" and (elements or pseudo_candidates):
+            self._show_inline_validation(user_text, elements, pseudo_candidates)
             return
         self._cancel_inline_validation()
         self._dispatch_send(user_text, self.backend)
 
-    def _show_inline_validation(self, user_text: str, elements: list):
+    def _show_inline_validation(self, user_text: str, elements: list, pseudo_candidates=None):
         """S1 : bloc de validation INLINE dans le fil de la conversation.
         Le message est en attente jusqu'au clic sur un des deux boutons ;
-        la fenêtre garde la main (aucune popup au-dessus)."""
+        la fenêtre garde la main (aucune popup au-dessus).
+
+        S4 (V1.4, ADR-25) : le même bloc porte aussi les remplacements
+        de pseudonymisation proposés : un Checkbutton par terme détecté
+        (coché par défaut), chaque ligne montre le terme, le pseudo
+        proposé, son type et ses occurrences. Germain décoche ce
+        qu'il refuse ; aucune promesse d'absence d'impact (la
+        dégradation éventuelle d'une réponse pseudonymisée se juge au
+        cas par cas, ici)."""
         self._cancel_inline_validation()
-        desc = "\n".join("  " + e for e in elements)
-        self._append(
-            "⚠️ Ce message et son contenu joint vont partir EN LIGNE "
-            "(API Mistral) si vous validez :\n" + desc + "\n",
-            "meta",
-        )
+        if elements:
+            desc = "\n".join("  " + e for e in elements)
+            self._append(
+                "⚠️ Ce message et son contenu joint vont partir EN LIGNE "
+                "(API Mistral) si vous validez :\n" + desc + "\n",
+                "meta",
+            )
+        checks = []
+        if pseudo_candidates:
+            self._append(
+                "🕶️ Pseudonymisation : remplacements proposés avant envoi "
+                "(décoche un terme pour l'envoyer tel quel) :\n",
+                "meta",
+            )
         bar = tk.Frame(self.conversation, bg=BG)
+        for cand in pseudo_candidates or []:
+            var = tk.BooleanVar(value=True)
+            tk.Checkbutton(
+                bar, anchor="w", bg=BG, variable=var,
+                text=(
+                    f"« {cand['term']} » → {cand['pseudo']} "
+                    f"({cand['type'].lower()}, {cand['count']} occurrence(s))"
+                ),
+            ).pack(fill="x", padx=(10, 4))
+            checks.append({"candidate": cand, "var": var})
+        buttons = tk.Frame(bar, bg=BG)
+        buttons.pack(fill="x", pady=(4, 0))
         tk.Button(
-            bar, text="☁️ Envoyer en ligne", relief="groove", cursor="hand2",
+            buttons, text="☁️ Envoyer en ligne", relief="groove", cursor="hand2",
             command=lambda: self._resolve_inline_validation(user_text, "mistral"),
         ).pack(side="left", padx=(0, 6))
         tk.Button(
-            bar, text="🖥️ Rester local", relief="groove", cursor="hand2",
+            buttons, text="🖥️ Rester local", relief="groove", cursor="hand2",
             command=lambda: self._resolve_inline_validation(user_text, "ollama"),
         ).pack(side="left")
         self.conversation.configure(state="normal")
@@ -2197,10 +2599,17 @@ class ChatPoc(tk.Tk):
         self.conversation.configure(state="disabled")
         self.conversation.see("end")
         self._inline_bar = bar
+        self._inline_pseudo = checks or None
 
     def _resolve_inline_validation(self, user_text: str, backend: str):
         """S1 : clic sur un bouton du bloc inline : on retire le bloc, on
-        note le choix dans le fil, puis l'envoi réel part (_dispatch_send)."""
+        note le choix dans le fil, puis l'envoi réel part (_dispatch_send).
+
+        S4 (V1.4, ADR-25) : en cloud, les candidats COCHÉS entrent dans
+        la table de la conversation (le pseudo proposé devient définitif
+        pour toute la conversation) ; les décochés partent en clair ce
+        tour et re-proposeront un bloc au prochain envoi qui les
+        contient. En local, rien ne sort : la table n'est pas touchée."""
         # S5 : même règle que _send pendant une génération : le clic est
         # refusé MAIS le bloc reste affiché, cliquable une fois la
         # réponse terminée.
@@ -2211,9 +2620,25 @@ class ChatPoc(tk.Tk):
                 "meta",
             )
             return
+        # S4 : lire les toggles AVANT la destruction du bloc.
+        selected = [
+            item["candidate"] for item in (self._inline_pseudo or [])
+            if item["var"].get()
+        ]
         self._cancel_inline_validation()
         choice = "→ envoyé en ligne ☁️" if backend == "mistral" else "→ analyse locale 🖥️"
         self._append(f"{choice}\n\n", "meta")
+        applied = []
+        for cand in selected if backend == "mistral" else []:
+            self._pseudo_table[cand["term"]] = {
+                "pseudo": cand["pseudo"], "type": cand["type"],
+            }
+            applied.append(f"« {cand['term']} » → {cand['pseudo']}")
+        if applied:
+            self._append(
+                "🕶️ Pseudonymisation : " + ", ".join(applied) + "\n\n",
+                "meta",
+            )
         self._dispatch_send(user_text, backend)
 
     def _cancel_inline_validation(self):
@@ -2223,6 +2648,7 @@ class ChatPoc(tk.Tk):
         if bar is None:
             return
         self._inline_bar = None
+        self._inline_pseudo = None
         try:
             bar.destroy()
         except Exception:
@@ -2244,8 +2670,13 @@ class ChatPoc(tk.Tk):
         # S2 (V1.4, ADR-22) : filtre d'historique réglable. Le local
         # garde tout (il ne quitte jamais la machine) ; en double
         # mémoire, le cloud ne reçoit que ses propres échanges.
+        # S4 (V1.4, ADR-25) : history_for_api bascule ensuite chaque
+        # entrée pseudonymisée sur sa version cloud (cloud_content) :
+        # le terme réel ne re-quitte jamais la machine.
         mode = cloud_history_mode(self.config)
-        send_history = history_for_backend(self.history, backend, mode)
+        send_history = history_for_api(
+            history_for_backend(self.history, backend, mode), backend
+        )
         trace_history = f"historique={len(self.history)} message(s)"
         if len(send_history) != len(self.history):
             trace_history += f" dont {len(send_history)} envoyé(s) au cloud"
@@ -2283,9 +2714,34 @@ class ChatPoc(tk.Tk):
             # aller-retour LOCAL/CLOUD, et aussi pour les envois validés
             # par le bloc inline (image, éléments joints).
             self._append(f"{CLOUD_ONLINE_NOTICE}\n\n", "meta")
+        # S4 (V1.4, ADR-25) : pseudonymisation de cet envoi cloud. La
+        # table de la conversation a été remplie par le bloc de
+        # validation inline (ou par un envoi précédent). Ce qui part au
+        # cloud : question et texte joint pseudonymisés, déclaration des
+        # codes dans le dernier message user ; ce qui reste local : le
+        # texte réel (affichage, mémoire locale, copie) et la version
+        # pseudonymisée en cloud_content pour la cohérence du modèle.
+        pseudo_active = backend == "mistral" and bool(self._pseudo_table)
+        pseudo_user_text = user_text
+        pseudo_context = self.selected_text
+        pseudo_notes = []
+        if pseudo_active:
+            pseudo_user_text = apply_pseudonyms(user_text, self._pseudo_table)
+            if self.selected_text:
+                pseudo_context = apply_pseudonyms(
+                    self.selected_text, self._pseudo_table
+                )
+            pseudo_notes = pseudo_declaration_lines(self._pseudo_table)
+            self._append(
+                f"🕶️ Envoi pseudonymisé au cloud ({len(self._pseudo_table)} "
+                "terme(s) en table pour cette conversation).\n\n",
+                "meta",
+            )
         if images and backend == "mistral":
             # Vision cloud (S7) : payload multimodal dédié, pas de relais
             # de traduction (le modèle répond directement en français).
+            # S4 : le texte qui accompagne l'image est pseudonymisé
+            # comme le reste de l'envoi cloud.
             messages = None
         elif images:
             # Modèle vision minuscule (2K de contexte) : pas d'historique,
@@ -2294,10 +2750,16 @@ class ChatPoc(tk.Tk):
             messages = build_vision_messages(user_text, images)
         else:
             messages = build_messages(
-                self.selected_text, send_history, user_text,
+                pseudo_context, send_history, pseudo_user_text,
                 system_prompt=effective_system_prompt(self.config),
+                pseudo_notes=pseudo_notes,
             )
-        self.history.append(history_entry("user", user_text, backend))
+        if pseudo_active:
+            self.history.append(history_entry(
+                "user", user_text, backend, cloud_content=pseudo_user_text
+            ))
+        else:
+            self.history.append(history_entry("user", user_text, backend))
         self._append(f"{backend_badge(backend, model)}\n\n", "meta")
         self._append("✨ ", "assistant")
         self._append_thinking()
@@ -2338,8 +2800,10 @@ class ChatPoc(tk.Tk):
                     # S7 (décision Germain 31/12) : vision cloud validée
                     # explicitement. Payload multimodal dédié, pas de
                     # streaming, pas de relais de traduction.
+                    # S4 (ADR-25) : le texte d'accompagnement part
+                    # pseudonymisé lui aussi.
                     reply = chat_mistral_vision(
-                        self.config, model, user_text, images,
+                        self.config, model, pseudo_user_text, images,
                         temperature=self.config.get("temperature"),
                         quota_out=quota,
                     )
@@ -2352,10 +2816,13 @@ class ChatPoc(tk.Tk):
                         # S5 (ADR-10) : température choisie dans les réglages,
                         # appliquée aux deux backends. None = défaut de l'API.
                         temperature=self.config.get("temperature"),
-                        # Vision : pas de streaming. La réponse anglaise de
-                        # moondream n'est pas affichée telle quelle, elle
-                        # passe d'abord par le relais de traduction local.
-                        on_chunk=None if images else on_chunk,
+                        # Vision : pas de streaming. S4 (ADR-25) : pas de
+                        # streaming non plus quand la pseudonymisation est
+                        # active : la réponse ne doit s'afficher qu'APRÈS
+                        # la traduction inverse, jamais un pseudonyme à
+                        # l'écran. La réponse arrive d'un bloc, comme
+                        # pour la vision.
+                        on_chunk=None if (images or pseudo_active) else on_chunk,
                         quota_out=quota,
                     )
             except Exception as exc:
@@ -2378,6 +2845,11 @@ class ChatPoc(tk.Tk):
                 # réponse arrive trop tard, on la jette silencieusement.
                 return
             reply_text = reply.strip()
+            # S4 (V1.4, ADR-25) : reply_cloud = version brute renvoyée par
+            # le cloud (pseudonymes inclus). Elle repart au cloud dans
+            # l'historique (cloud_content) : la cohérence du modèle
+            # l'exige, et le terme réel ne re-quitte jamais la machine.
+            reply_cloud = reply_text
             if reply_text and images and backend == "ollama":
                 # Relais de traduction local (retour terrain 30/12) :
                 # moondream répond en anglais, le petit modèle de chat
@@ -2398,12 +2870,36 @@ class ChatPoc(tk.Tk):
                         post(lambda: self._ask_pull_model(trad_model))
             if generation != self._generation:
                 return  # S5 : interruption pendant la traduction locale
+            # S4 (V1.4, ADR-25) : traduction inverse de la réponse cloud.
+            # L'affichage et la mémoire locale reçoivent les termes
+            # réels ; les échecs de remapping (le modèle a paraphrasé un
+            # code) restent VISIBLES : jamais de remplacement raté
+            # silencieux.
+            pseudo_failures = []
+            if reply_text and backend == "mistral" and self._pseudo_table:
+                reply_text, pseudo_failures = translate_pseudonyms(
+                    reply_text, self._pseudo_table
+                )
             if reply_text:
-                self.history.append(history_entry("assistant", reply_text, backend))
-                if images:
-                    # Rien n'a été streamé : afficher la traduction finale.
+                if backend == "mistral":
+                    self.history.append(history_entry(
+                        "assistant", reply_text, backend, cloud_content=reply_cloud
+                    ))
+                else:
+                    self.history.append(history_entry("assistant", reply_text, backend))
+                if images or (backend == "mistral" and self._pseudo_table):
+                    # Rien n'a été streamé : afficher la réponse finale
+                    # (traduite pour la vision locale, retraduite pour le
+                    # cloud pseudonymisé : aucun pseudonyme ne s'affiche).
                     post(self._clear_thinking)
                     post(lambda: self._append(reply_text, "assistant"))
+                for failure in pseudo_failures:
+                    note = (
+                        "⚠️ Pseudonyme non retraduit dans la réponse : "
+                        f"« {failure['seen']} » (terme masqué : "
+                        f"« {failure['term']} »). Vérifie la ligne concernée.\n\n"
+                    )
+                    post(lambda n=note: self._append(n, "meta"))
             else:
                 # Réponse vide (retour terrain lot 1) : dire ce qui se passe
                 # au lieu d'un « Réponse terminée » seul, et ne pas polluer
@@ -2468,6 +2964,18 @@ class ChatPoc(tk.Tk):
         self.conversation.delete("1.0", "end")
         self.conversation.configure(state="disabled")
         self._append("🧹 Nouvelle conversation (contexte et historique effacés)\n\n", "meta")
+        # S4 (V1.4, ADR-25) : la table de pseudonymes meurt avec la
+        # conversation (arbitrage Germain : nouvelle conversation =
+        # nouvelle table). Les codes déjà envoyés au cloud restent
+        # dans l'historique... qui vient d'être effacé : les prochains
+        # envois sensibles recevront de nouveaux codes.
+        if self._pseudo_table:
+            self._pseudo_table.clear()
+            self._append(
+                "(table de pseudonymes effacée : de nouveaux codes seront "
+                "proposés à la prochaine validation)\n\n",
+                "meta",
+            )
         self.entry.focus_set()
 
     def _forget_last(self):
