@@ -648,6 +648,44 @@ explicite, persisté dans config.json).
   n'est pas éditable : le compteur de caractères reste juste).
 
 
+### ADR-28 : pseudonymisation de l'historique partagé (V1.4 S4.2)
+
+- Contexte (retour terrain S5 de Germain) : en mode « tout
+  partager » (ADR-22), un échange LOCAL qui cite un terme protégé
+  (ex « ECM ») partait au cloud EN CLAIR : la détection S4 ne
+  scannait que la question et le contexte joint actif, jamais
+  l'historique partagé. Une question cloud formulée sans le mot
+  (« combien d'employés dans cette entreprise ? ») ne déclenchait
+  donc ni bloc ni remplacement, et le terme fuiait par l'historique.
+- Décision, deux volets :
+  1. DÉTECTION : `pending_pseudonyms` reçoit `shared_texts` =
+     contenus RÉELS des entrées qui partiront au cloud sans
+     version cloud (en pratique : échanges locaux en mode full ;
+     les entrées déjà pseudonymisées ont cloud_content et ne sont
+     pas rescannées). Un terme déclaré cité uniquement là est
+     PROPOSÉ dans le bloc inline, comme tout le reste : jamais de
+     remplacement silencieux. Le candidat porte `shared_count` :
+     le bloc affiche « dont N dans l'historique qui sera partagé
+     au cloud » (la question peut ne pas contenir le terme).
+  2. VOL : `history_for_api(history, backend, pseudo_table)` :
+     pour le cloud, une entrée partagée sans cloud_content est
+     pseudonymisée À LA VOLÉE avec la table courante ; rien n'est
+     stocké (la mémoire locale garde le texte réel, la vue API est
+     recalculée à chaque envoi : une table enrichie recouvre
+     rétroactivement les entrées partagées). cloud_content reste
+     prioritaire (pas de double traitement). Le local ne
+     pseudonymise jamais.
+- L'aperçu S5 (ADR-27) reçoit la table : il montre l'historique
+  partagé TEL qu'il part, codé à la volée (fidélité E08 : l'aperçu
+  et l'envoi réel ne divergent jamais).
+- Switch coupé : aucune nouvelle proposition (comme S4), MAIS les
+  termes DÉJÀ en table continuent de partir codés dans l'historique
+  partagé (cohérence historique, même règle que ADR-25).
+- Refus explicite (décoché) : le terme part en clair dans
+  l'historique partagé ce tour et sera re-proposé au prochain
+  envoi, comme pour la question.
+
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

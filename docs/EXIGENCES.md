@@ -98,6 +98,10 @@ Cadrage V1.4 validé par Germain (01/01) : 6 stories, une par lot.
   passer un terme en clair (Damerau-Levenshtein sur forme pliée,
   tolérance adaptative, variantes montrées dans le bloc avant
   envoi ; filet automatique pour les termes déjà validés).
+  S4.2 (retour terrain S5, ADR-28) : en mode « tout partager »,
+  l'historique LOCAL partagé au cloud est scanné (candidat proposé
+  avec l'origine indiquée) puis pseudonymisé à la volée une fois le
+  terme validé ; l'aperçu de transparence le montre tel qu'il part.
 - S5 : transparence : ligne permanente (contexte=N car., historique=N
   messages) + aperçu complet de ce qui part sur clic (arbitrage
   Germain : les deux).
