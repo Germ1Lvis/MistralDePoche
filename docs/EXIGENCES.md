@@ -112,6 +112,13 @@ Cadrage V1.4 validé par Germain (01/01) : 6 stories, une par lot.
   déclaration des pseudonymes, images), refresh branché sur chaque
   événement qui change l'envoi.
 - S6 : question isolée : envoi sans contexte ni historique en un clic.
+  Implémentée (ADR-29) : bouton « 📍 Question isolée » (toggle sticky,
+  état visible sur le bouton et annoncé dans le fil) : armé, chaque
+  envoi, cloud comme local, part SANS contexte joint ni historique ;
+  la ligne et l'aperçu S5 restent fidèles (« question isolée »,
+  historique vide, contexte absent) ; le scan S4 continue sur la
+  question elle-même ; l'échange reste ensuite en mémoire ; état de
+  session, jamais persisté dans config.json.
 Hors périmètre V1.4 : auto-détection des entités (NER), pseudonymes
 générés automatiquement, prédiction d'impact : reste E09/V3.0.
 

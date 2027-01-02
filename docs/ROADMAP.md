@@ -104,6 +104,11 @@ Cap : séparation nette contexte local / conversation. Contenu :
   local partait en clair ; l'historique partagé est maintenant
   scanné (bloc de validation, origine affichée) puis pseudonymisé
   à la volée, et l'aperçu S5 le montre tel qu'il part.
+- S6 (implémentée, ADR-29) : question isolée : bouton « 📍 »
+  (toggle sticky, état visible) : armé, chaque envoi part sans
+  contexte ni historique, cloud comme local ; ligne et aperçu S5
+  fidèles (« question isolée »), scan S4 maintenu sur la question,
+  état de session jamais persisté.
 - Pool : plusieurs conversations conservées (onglets, persistance).
 
 ## V1.5 « Confort » : ergonomie et persistance
