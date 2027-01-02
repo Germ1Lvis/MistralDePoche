@@ -2063,3 +2063,98 @@ def test_dispatch_send_records_backend_on_both_sides():
     assert '{"role": "user", "content": user_text}' not in source, (
         "plus d'entrée d'historique sans backend"
     )
+
+
+# --- V1.4 S2 (ADR-22) : filtre d'historique réglable ---
+
+def test_cloud_history_mode_default_and_failsafe():
+    """S2 : défaut = double mémoire (cloud_only) ; valeur inconnue ->
+    cloud_only (fail-safe : une faute de frappe dans config.json ne
+    doit jamais provoquer un export silencieux)."""
+    assert poc.cloud_history_mode({}) == poc.CLOUD_HISTORY_CLOUD_ONLY
+    assert (
+        poc.cloud_history_mode({"cloud_history_mode": "full"})
+        == poc.CLOUD_HISTORY_FULL
+    )
+    assert (
+        poc.cloud_history_mode({"cloud_history_mode": "tout-part"})
+        == poc.CLOUD_HISTORY_CLOUD_ONLY
+    )
+
+
+def test_history_for_backend_double_memoire_cloud_only():
+    """Double mémoire : le cloud ne reçoit QUE les échanges faits en
+    cloud. L'historique de l'app n'est pas modifié (copie)."""
+    history = [
+        poc.history_entry("user", "Q1", "mistral"),
+        poc.history_entry("assistant", "R1", "mistral"),
+        poc.history_entry("user", "Q2", "ollama"),
+        poc.history_entry("assistant", "R2", "ollama"),
+    ]
+    sent = poc.history_for_backend(
+        history, "mistral", poc.CLOUD_HISTORY_CLOUD_ONLY
+    )
+    assert [m["content"] for m in sent] == ["Q1", "R1"], (
+        "en double mémoire, le cloud ne voit que ses propres échanges"
+    )
+    assert len(history) == 4, "l'historique de l'app reste intact"
+
+
+def test_history_for_backend_local_keeps_everything():
+    """Filtre asymétrique (ADR-22) : le local ne quitte jamais la
+    machine, il garde tout, même en double mémoire."""
+    history = [
+        poc.history_entry("user", "Q1", "mistral"),
+        poc.history_entry("assistant", "R1", "mistral"),
+        poc.history_entry("user", "Q2", "ollama"),
+    ]
+    sent = poc.history_for_backend(
+        history, "ollama", poc.CLOUD_HISTORY_CLOUD_ONLY
+    )
+    assert [m["content"] for m in sent] == ["Q1", "R1", "Q2"]
+
+
+def test_history_for_backend_full_mode_sends_all():
+    """Mode tout partager : comportement historique, tout part."""
+    history = [
+        poc.history_entry("user", "Q1", "ollama"),
+        poc.history_entry("assistant", "R1", "ollama"),
+    ]
+    sent = poc.history_for_backend(
+        history, "mistral", poc.CLOUD_HISTORY_FULL
+    )
+    assert [m["content"] for m in sent] == ["Q1", "R1"]
+
+
+def test_history_for_backend_unknown_entries_excluded_from_cloud():
+    """Entrées sans backend (jamais créées depuis S1) : exclues du
+    cloud par prudence (fail-safe)."""
+    history = [
+        {"role": "user", "content": "Q0"},
+        poc.history_entry("user", "Q1", "mistral"),
+    ]
+    sent = poc.history_for_backend(
+        history, "mistral", poc.CLOUD_HISTORY_CLOUD_ONLY
+    )
+    assert [m["content"] for m in sent] == ["Q1"]
+
+
+def test_dispatch_send_passes_filtered_history_to_build_messages():
+    """_dispatch_send doit passer l'historique FILTRÉ à build_messages ;
+    passer self.history tel quel rendrait le réglage S2 inopérant."""
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert "history_for_backend(self.history, backend" in source, (
+        "l'historique doit être filtré par history_for_backend avant l'envoi"
+    )
+    assert "self.selected_text, send_history" in source, (
+        "build_messages doit recevoir l'historique filtré, pas self.history"
+    )
+
+
+def test_settings_panel_exposes_history_filter():
+    """Le réglage doit être visible dans les paramètres : deux modes
+    libellés en clair, persistés dans la config."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "cloud_history_mode" in source
+    assert "Double mémoire" in source
+    assert "Tout partager" in source

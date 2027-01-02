@@ -234,3 +234,9 @@ def test_set_writable_behaves_per_platform(tmp_path):
     result = config.set_writable(target)
     assert result in (True, False), "jamais d'exception, jamais d'autre valeur"
     assert target.read_text(encoding="utf-8") == "{}", "le fichier est intact"
+
+
+def test_default_config_cloud_history_mode():
+    """S2 (V1.4, ADR-22) : défaut = double mémoire (le cloud ne voit
+    que les échanges faits en cloud)."""
+    assert config.DEFAULT_CONFIG["cloud_history_mode"] == "cloud_only"

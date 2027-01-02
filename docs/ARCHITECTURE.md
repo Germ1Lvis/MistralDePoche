@@ -411,6 +411,39 @@ explicite, persisté dans config.json).
   tokens) ; envoyer la clé `backend` telle quelle (fuite + risque de
   rejet API).
 
+### ADR-22 : filtre d'historique réglable (V1.4 S2)
+- Décision (cadrage E08 validé 01/01, arbitrage Germain) : deux modes
+  d'historique pour les envois cloud, réglés dans les paramètres
+  (« Historique envoyé au cloud ») et persistés dans config.json
+  (`cloud_history_mode`). `cloud_only` (défaut) = double mémoire : le
+  cloud ne reçoit que les échanges FAITS en cloud, rendus filtrables
+  par la clé `backend` posée en S1. `full` = tout part
+  (comportement historique), la purge 🧹 reste disponible, la
+  visibilité complète arrive avec S5.
+- Filtre volontairement ASYMÉTRIQUE : le backend local ne quitte
+  jamais la machine ; lui retirer des échanges ne protège rien et
+  dégrade ses réponses. Il garde donc tout l'historique ; seul
+  l'export cloud est filtré (`history_for_backend`).
+- Fail-safe par construction : valeur inconnue ou absente dans
+  config.json -> `cloud_only` (`cloud_history_mode`) ; entrées
+  d'historique sans backend (aucune n'est créée depuis S1) exclues
+  du cloud. Une faute de frappe ne doit jamais provoquer un export
+  silencieux de tout l'historique.
+- Conséquences : en double mémoire, le cloud « repart de zéro »
+  après des échanges locaux, mais l'app affiche toujours tout et
+  ↩️ / 🧹 manipulent la liste complète sans changement. Les chemins
+  vision n'envoient JAMAIS d'historique (modèle local 2K de contexte,
+  payload multimodal dédié côté cloud) : le filtre ne concerne que
+  le chemin chat (`build_messages`). Quand le pool
+  multi-conversations arrivera (V1.5), le réglage ira dans la
+  conversation (E08 : « périmètre paramétrable par conversation ») ;
+  un réglage global convient tant qu'il n'y a qu'une conversation.
+- Alternatives écartées : filtrer aussi le local (aucun gain de
+  confidentialité, qualité en baisse) ; deux historiques séparés par
+  backend (deux structures à maintenir en phase, même défaut que
+  l'alternative écartée en ADR-21) ; valeur inconnue -> `full`
+  (fail-safe inversé : export silencieux).
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non
