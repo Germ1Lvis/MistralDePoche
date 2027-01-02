@@ -670,8 +670,9 @@ def test_send_handles_empty_reply():
 def test_app_name_and_version():
     """Retour terrain : l'app ne s'appelle plus MistralDePoche-POC.
     Le titre de la fenetre doit porter le nom et la version (alignée sur
-    la release v1.3.1 : le titre était resté bloqué à V1.1)."""
-    assert poc.APP_VERSION == "1.3.1"
+    la release : le titre était déjà resté bloqué à V1.1 au moment de
+    v1.3.1, il doit suivre chaque release, ici v1.4)."""
+    assert poc.APP_VERSION == "1.4"
     source = inspect.getsource(poc.ChatPoc._build_ui)
     assert 'f"MistralDePoche V{APP_VERSION}"' in source, (
         "le titre doit afficher MistralDePoche et sa version, sans suffixe POC"
