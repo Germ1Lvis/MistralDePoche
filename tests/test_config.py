@@ -240,3 +240,15 @@ def test_default_config_cloud_history_mode():
     """S2 (V1.4, ADR-22) : défaut = double mémoire (le cloud ne voit
     que les échanges faits en cloud)."""
     assert config.DEFAULT_CONFIG["cloud_history_mode"] == "cloud_only"
+
+
+def test_default_config_pseudonymization_s4():
+    """S4 (V1.4, ADR-25) : la pseudonymisation est OFF par défaut
+    (aucune surprise au premier envoi) et la liste de termes déclarés
+    démarre vide. La table des codes n'est volontairement PAS dans la
+    config : elle est locale et propre à chaque conversation."""
+    assert config.DEFAULT_CONFIG["pseudonymization_enabled"] is False
+    assert config.DEFAULT_CONFIG["pseudonymization_terms"] == []
+    assert "pseudonymization_table" not in config.DEFAULT_CONFIG, (
+        "la table de pseudonymes ne doit jamais être persistée"
+    )

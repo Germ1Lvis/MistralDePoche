@@ -498,6 +498,72 @@ explicite, persisté dans config.json).
   les deux à la fois (à réévaluer si le panneau grossit encore).
 
 
+### ADR-25 : pseudonymisation déclarative v1 (V1.4 S4, tranche E09)
+
+- Contexte : Germain veut dépasser le filtre S2 (ce qui ne part pas) pour
+  les questions sensibles qui DOIVENT partir : les termes sensibles sont
+  remplacés avant l'envoi cloud, la réponse est retraduite au retour.
+  L'auto-détection (NER) est écartée (elle attrape personnes/lieux mais
+  pas noms de projets ni jargon : le déclaratif est fiable, l'auto est
+  le maillon faible, analyse du 01/01) : E09 complet reste en V3.0.
+- Décision : la pseudonymisation est DÉCLARATIVE et validée par terme.
+  Le cadre « Pseudonymisation cloud (E09-v1) » des Paramètres expose :
+  un switch persisté (`pseudonymization_enabled`, OFF par défaut, seul
+  le booléen `True` l'active : fail-safe) et la liste des termes
+  protégés avec leur type (PERSONNE, PROJET, SOCIETE, AUTRE), persistée
+  dans `pseudonymization_terms` ([{term, type}], normalisé par
+  `declared_terms` : vides ignorés, type inconnu -> AUTRE, doublons
+  insensibles à la casse fusionnés, dernier type déclaré gagne).
+- Le pseudo est généré par l'app : préfixe du type + '_' + 4 hexa
+  majuscules (PERS_3F7A, PROJ_9C21), plus robuste pour la tokenisation
+  qu'un hexa nu ; jamais de collision dans la conversation.
+- La table {terme: {pseudo, type}} est LOCALE et PROPRE À LA
+  CONVERSATION (arbitrage Germain : nouvelle conversation = nouvelle
+  table, morte au 🧹, jamais persistée). Un terme validé garde son
+  pseudo pour toute la conversation (pseudonymes cohérents).
+- Flux d'envoi cloud : `_send` calcule les candidats
+  (`pending_pseudonyms` : terme déclaré + switch ON + détecté dans la
+  question OU le texte joint + pas encore en table) et les passe au
+  bloc de validation inline existant : un Checkbutton par remplacement
+  proposé (coché par défaut, Germain décoche ce qu'il refuse), aucune
+  promesse d'absence d'impact. Seuls les candidats COCHÉS d'un envoi
+  CLOUD entrent dans la table ; « Rester local » ne réserve rien.
+- Une fois des termes validés pour une conversation, ils restent
+  pseudonymisés sur TOUS les envois cloud suivants de cette
+  conversation, même si le switch est coupé en route : l'historique
+  cloud contient les codes, renvoyer le terme réel le ferait fuir
+  (cohérence historique). Coupure réelle : 🧹 nouvelle conversation.
+- Ce qui part au cloud : question et texte joint pseudonymisés
+  (`apply_pseudonyms`, insensible casse, frontières de mot) + la
+  DÉCLARATION des codes dans le DERNIER message user
+  (`pseudo_declaration_lines` : chaque code y est déclaré par son
+  TYPE d'entité, jamais sa valeur ; même constat que le contexte
+  joint : le message system n'est pas honoré). La déclaration part à
+  CHAQUE envoi tant que la table est active.
+- Historique : `history_entry` porte une clé locale `cloud_content`
+  (version pseudonymisée de l'échange), posée seulement si elle
+  diffère du contenu réel. `history_for_api` bascule le cloud sur
+  `cloud_content` : le terme réel ne re-quitte JAMAIS la machine, même
+  en mode « tout partager » ou après coupure du switch ; l'affichage,
+  la mémoire locale et la copie gardent le texte réel.
+- Retour : la réponse cloud est retraduite (`translate_pseudonyms` :
+  tolère casse et séparateur oublié), PAS de streaming tant que la
+  table est active (aucun pseudonyme ne s'affiche). La version brute
+  reste la vue cloud de l'historique. Les échecs de remapping sont
+  VISIBLES : la détection est plus large que la traduction
+  (séparateurs exotiques, ex « PROJ.9C21 ») et chaque trace non
+  retraduite est affichée avec le morceau vu et le terme masqué ;
+  jamais de remplacement raté silencieux.
+- Limites assumées : une paraphrase indétectable du code (« la
+  personne dont tu parles ») ne peut pas être flagée ; la
+  pseudonymisation ne protège pas le CONTENU (un paragraphe envoyé
+  reste lisible) et un contexte unique reste ré-identifiable :
+  c'est une réduction de risque, pas une confidentialité ; la vraie
+  protection reste LOCAL. Hors périmètre v1 : NER, images (le texte
+  d'accompagnement vision est pseudonymisé, le contenu de l'image
+  non).
+
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non
