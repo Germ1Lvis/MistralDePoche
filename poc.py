@@ -53,8 +53,9 @@ from mistraldepoche.config import (
 from mistraldepoche.ollama_models import fetch_installed_models
 from mistraldepoche import system_info
 
-# Version affichée dans le titre de la fenêtre (V1.3.1 = mono-instance).
-APP_VERSION = "1.3.1"
+# Version affichée dans le titre de la fenêtre (V1.4 = E08 : maîtrise de
+# ce qui part en ligne, lot S1-S6 complet).
+APP_VERSION = "1.4"
 
 # ADR-20 : fréquence de surveillance du relais des 2e lancements
 # (mono-instance). 500 ms : un clic droit transmis est visible à l'oeil
