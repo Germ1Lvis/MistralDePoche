@@ -349,6 +349,43 @@ def build_messages(
     return messages
 
 
+# S2 (V1.4, ADR-22) : filtre d'historique réglable. "cloud_only" =
+# double mémoire (défaut recommandé) ; "full" = tout part.
+CLOUD_HISTORY_CLOUD_ONLY = "cloud_only"
+CLOUD_HISTORY_FULL = "full"
+
+
+def cloud_history_mode(config: dict) -> str:
+    """S2 (V1.4, ADR-22) : mode d'historique pour les envois cloud.
+
+    "cloud_only" = double mémoire : le cloud ne voit que les échanges
+    faits en cloud. "full" : tout l'historique part. Valeur inconnue
+    ou absente -> cloud_only : une faute de frappe dans config.json
+    ne doit JAMAIS provoquer un export silencieux de tout
+    l'historique.
+    """
+    mode = config.get("cloud_history_mode", CLOUD_HISTORY_CLOUD_ONLY)
+    if mode not in (CLOUD_HISTORY_CLOUD_ONLY, CLOUD_HISTORY_FULL):
+        return CLOUD_HISTORY_CLOUD_ONLY
+    return mode
+
+
+def history_for_backend(history: list, backend: str, mode: str) -> list:
+    """S2 (V1.4, ADR-22) : extrait de l'historique à envoyer à un backend.
+
+    Filtre volontairement ASYMÉTRIQUE : le backend local ne quitte
+    jamais la machine ; lui retirer des échanges ne protège rien et
+    dégrade ses réponses. Il garde donc tout. Le cloud, lui, ne
+    reçoit que ses propres échanges en mode double mémoire. Les
+    entrées sans backend (aucune n'est créée depuis S1) sont exclues
+    du cloud par prudence. Retourne une copie : self.history n'est
+    jamais modifié ici.
+    """
+    if backend != "mistral" or mode == CLOUD_HISTORY_FULL:
+        return list(history)
+    return [m for m in history if m.get("backend") == "mistral"]
+
+
 def backend_hint(backend: str, config: dict, reachable: bool = True) -> str:
     """Aide affichée quand aucune source Mistral n'est utilisable."""
     if backend == "mistral":
@@ -1738,6 +1775,42 @@ class ChatPoc(tk.Tk):
                 command=persist_keep_alive, bg=BG, anchor="w",
             ).pack(side="left", padx=(0, 8))
 
+        # --- S2 (ADR-22, V1.4) : filtre d'historique réglable ---
+        history_frame = tk.LabelFrame(
+            panel, text="Historique envoyé au cloud", bg=BG, fg="#555"
+        )
+        history_frame.pack(fill="x", padx=10, pady=(0, 8))
+        tk.Label(
+            history_frame, bg=BG, fg="#666", anchor="w", wraplength=560,
+            justify="left",
+            text=(
+                "Double mémoire (recommandé) : le cloud ne reçoit que les "
+                "échanges déjà faits en cloud ; vos échanges locaux ne "
+                "quittent jamais la machine. Tout partager : l'historique "
+                "complet part au cloud (purge possible par 🧹)."
+            ),
+        ).pack(fill="x", padx=6, pady=(2, 0))
+        history_row = tk.Frame(history_frame, bg=BG)
+        history_row.pack(fill="x", padx=6, pady=(0, 6))
+        HISTORY_FILTER_LABELS = [
+            (CLOUD_HISTORY_CLOUD_ONLY, "Double mémoire (recommandé)"),
+            (CLOUD_HISTORY_FULL, "Tout partager"),
+        ]
+        history_var = tk.StringVar(value=cloud_history_mode(self.config))
+
+        def persist_history_mode():
+            if history_var.get() == CLOUD_HISTORY_FULL:
+                message = "Historique cloud : tout partage ✔"
+            else:
+                message = "Historique cloud : double mémoire ✔"
+            save_setting(message, cloud_history_mode=history_var.get())
+
+        for value, label in HISTORY_FILTER_LABELS:
+            tk.Radiobutton(
+                history_row, text=label, variable=history_var, value=value,
+                command=persist_history_mode, bg=BG, anchor="w",
+            ).pack(side="left", padx=(0, 8))
+
         # --- Menu contextuel S6 : le bouton quitte la barre principale
         # (retour terrain 31/12), il vit dans les paramètres. ---
         if IS_WINDOWS:
@@ -2119,9 +2192,17 @@ class ChatPoc(tk.Tk):
         self._busy = True
         self._generation += 1
         generation = self._generation
+        # S2 (V1.4, ADR-22) : filtre d'historique réglable. Le local
+        # garde tout (il ne quitte jamais la machine) ; en double
+        # mémoire, le cloud ne reçoit que ses propres échanges.
+        mode = cloud_history_mode(self.config)
+        send_history = history_for_backend(self.history, backend, mode)
+        trace_history = f"historique={len(self.history)} message(s)"
+        if len(send_history) != len(self.history):
+            trace_history += f" dont {len(send_history)} envoyé(s) au cloud"
         _debug_trace(
             f"envoi {backend} : contexte={len(self.selected_text or '')} car., "
-            f"historique={len(self.history)} message(s), "
+            f"{trace_history}, "
             f"images={len([i for i in self.attached_images])}"
         )
         images = [img["b64"] for img in self.attached_images]
@@ -2164,7 +2245,7 @@ class ChatPoc(tk.Tk):
             messages = build_vision_messages(user_text, images)
         else:
             messages = build_messages(
-                self.selected_text, self.history, user_text,
+                self.selected_text, send_history, user_text,
                 system_prompt=effective_system_prompt(self.config),
             )
         self.history.append(history_entry("user", user_text, backend))

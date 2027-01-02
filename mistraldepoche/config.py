@@ -26,6 +26,12 @@ DEFAULT_CONFIG = {
     "temperature": None,
     "keep_alive": "5m",
     "default_agent": "mistral_base",
+    # S2 (V1.4, ADR-22) : filtre d'historique cloud. "cloud_only" =
+    # double mémoire (défaut recommandé : le cloud ne voit que les
+    # échanges faits en cloud) ; "full" = tout l'historique part au
+    # cloud. Valeur inconnue -> cloud_only (fail-safe, voir
+    # poc.cloud_history_mode).
+    "cloud_history_mode": "cloud_only",
 }
 
 CONFIG_FILENAME = "config.json"
