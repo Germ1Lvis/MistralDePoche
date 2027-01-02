@@ -98,6 +98,12 @@ Cap : séparation nette contexte local / conversation. Contenu :
 - S5 (implémentée, ADR-27) : transparence livrée : ligne permanente
   sous la conversation (ce qui part réellement, « envoyés/total »
   en double mémoire) + aperçu complet de ce qui part sur clic.
+  Mergée (02/01, feu vert terrain 8/8).
+- S4.2 (retour terrain S5, ADR-28) : correctif de fuite : en « tout
+  partager », un terme protégé cité uniquement dans un échange
+  local partait en clair ; l'historique partagé est maintenant
+  scanné (bloc de validation, origine affichée) puis pseudonymisé
+  à la volée, et l'aperçu S5 le montre tel qu'il part.
 - Pool : plusieurs conversations conservées (onglets, persistance).
 
 ## V1.5 « Confort » : ergonomie et persistance

@@ -654,7 +654,7 @@ def apply_pseudonyms(text: str, table: dict) -> str:
     return text
 
 
-def pending_pseudonyms(config: dict, table: dict, user_text: str, context_text: str) -> list:
+def pending_pseudonyms(config: dict, table: dict, user_text: str, context_text: str, shared_texts: list = None) -> list:
     """S4 (V1.4, ADR-25) : candidats de pseudonymisation pour ce message.
 
     Un candidat = terme déclaré dans les réglages, switch activé,
@@ -664,18 +664,29 @@ def pending_pseudonyms(config: dict, table: dict, user_text: str, context_text: 
     dans la table qu'au clic de validation : un candidat décoché
     ou un envoi local ne réserve rien. Retourne une liste de
     dicts {"term", "type", "pseudo", "count", "samples"} : count =
-    occurrences cumulées dans la question et le texte joint,
-    samples = formes aperçues (max 3), qui alimentent l'affichage
-    des variantes dans le bloc.
+    occurrences cumulées dans la question, le texte joint et
+    l'historique partagé, samples = formes aperçues (max 3), qui
+    alimentent l'affichage des variantes dans le bloc.
 
     S4.1 (ADR-26) : la détection est FLUE. Retour terrain S4 : un
     accent oublié ou une coquille faisait passer le terme en clair
     alors que le modèle le reconnaissait très bien. Maintenant une
     occurrence EXACTE ou PROCHE déclenche le bloc (find_term_occurrences),
-    et chaque variante détectée est montrée avant l'envoi."""
+    et chaque variante détectée est montrée avant l'envoi.
+
+    S4.2 (ADR-28, retour terrain S5) : shared_texts = contenus RÉELS
+    des échanges locaux qui partiront au cloud en mode « tout
+    partager » (l'appelant ne passe que ce qui part réellement).
+    Un terme protégé cité uniquement là (ex « ECM » discuté en local,
+    question cloud qui dit « cette entreprise ») déclenchait le
+    bloc pour RIEN et partait en clair dans l'historique : il est
+    maintenant proposé dans le bloc ; validé, il entre en table et
+    l'historique partagé part codé (history_for_api, à la volée)."""
     if not pseudonymization_enabled(config):
         return []
-    texts = [t for t in (user_text, context_text) if t]
+    direct_texts = [t for t in (user_text, context_text) if t]
+    shared = [t for t in (shared_texts or []) if t]
+    texts = direct_texts + shared
     if not texts:
         return []
     candidates = []
@@ -684,11 +695,13 @@ def pending_pseudonyms(config: dict, table: dict, user_text: str, context_text: 
         term = declared["term"]
         if term in table:
             continue  # déjà attribué : même pseudo pour toute la conversation
-        occurrences = [
-            occ
-            for text in texts
-            for occ in find_term_occurrences(text, term)
-        ]
+        occurrences = []
+        shared_count = 0
+        for index, text in enumerate(texts):
+            found = find_term_occurrences(text, term)
+            if index >= len(direct_texts):
+                shared_count += len(found)
+            occurrences.extend(found)
         if not occurrences:
             continue
         samples = []
@@ -703,6 +716,7 @@ def pending_pseudonyms(config: dict, table: dict, user_text: str, context_text: 
             "pseudo": generate_pseudo(declared["type"], taken),
             "count": len(occurrences),
             "samples": samples,
+            "shared_count": shared_count,
         })
         taken.add(candidates[-1]["pseudo"])
     return candidates
@@ -775,7 +789,7 @@ def translate_pseudonyms(reply: str, table: dict) -> tuple:
     return translated, failures
 
 
-def history_for_api(history: list, backend: str) -> list:
+def history_for_api(history: list, backend: str, pseudo_table: dict = None) -> list:
     """S4 (ADR-25) : vue de l'historique à envoyer à l'API.
 
     Pour le cloud, chaque entrée pseudonymisée porte sa version
@@ -784,12 +798,23 @@ def history_for_api(history: list, backend: str) -> list:
     switch est coupé ou la table purgée en cours de conversation).
     Les autres backends reçoivent le contenu d'affichage. Retourne
     une copie de dicts ne contenant que role et content.
+
+    S4.2 (ADR-28, retour terrain S5) : en mode « tout partager », les
+    échanges LOCAUX partent aussi au cloud. Leurs contenus réels
+    peuvent mentionner un terme protégé validé dans la conversation
+    (ex « ECM » cité en local, puis question cloud sans le mot) :
+    l'entrée partagée est pseudonymisée À LA VOLÉE avec la table
+    courante (jamais stockée : la mémoire locale garde le texte réel).
+    Sans table, ou pour le local, rien ne change.
     """
     out = []
     for m in history:
         content = m["content"]
-        if backend == "mistral" and m.get("cloud_content"):
-            content = m["cloud_content"]
+        if backend == "mistral":
+            if m.get("cloud_content"):
+                content = m["cloud_content"]
+            elif pseudo_table:
+                content = apply_pseudonyms(content, pseudo_table)
         out.append({"role": m["role"], "content": content})
     return out
 
@@ -821,6 +846,7 @@ def transparency_line(backend: str, mode: str, history: list, context_len: int) 
 def transparency_preview_lines(
     backend: str, mode: str, history: list, context_text: str,
     system_prompt: str, pseudo_notes: list = None, image_names: list = None,
+    pseudo_table: dict = None,
 ) -> list:
     """S5 (V1.4, ADR-27) : aperçu COMPLET de ce qui part au prochain envoi.
 
@@ -838,7 +864,7 @@ def transparency_preview_lines(
     lines.append(f"    {system_prompt}")
     lines.append("")
     send_history = history_for_api(
-        history_for_backend(history, backend, mode), backend
+        history_for_backend(history, backend, mode), backend, pseudo_table
     )
     if send_history:
         shown = (
@@ -2529,13 +2555,17 @@ class ChatPoc(tk.Tk):
         mode = cloud_history_mode(self.config)
         context_text = self.selected_text or ""
         pseudo_notes = None
+        pseudo_table = None
         if self.backend == "mistral" and self._pseudo_table:
             context_text = apply_pseudonyms(context_text, self._pseudo_table)
             pseudo_notes = pseudo_declaration_lines(self._pseudo_table)
+            # S4.2 (ADR-28) : l'aperçu montre l'historique partagé tel
+            # qu'il part, pseudonymisé à la volée.
+            pseudo_table = self._pseudo_table
         lines = transparency_preview_lines(
             self.backend, mode, self.history, context_text,
             effective_system_prompt(self.config), pseudo_notes,
-            [img["name"] for img in self.attached_images],
+            [img["name"] for img in self.attached_images], pseudo_table,
         )
         self._append("\n".join(lines) + "\n\n", "meta")
 
@@ -2829,8 +2859,20 @@ class ChatPoc(tk.Tk):
         # les termes protégés détectés dans la question (ou le texte
         # joint) passent par le bloc de validation inline : un toggle
         # par terme AVANT l'envoi, jamais de remplacement silencieux.
+        # S4.2 (ADR-28, retour terrain S5) : en mode « tout partager »,
+        # l'historique LOCAL part aussi au cloud : ses contenus réels
+        # sont scannés eux aussi, sinon un terme cité uniquement en
+        # local (« ECM ») passait le bloc et fuiait dans l'historique.
+        shared_texts = []
+        if self.backend == "mistral" and cloud_history_mode(self.config) == CLOUD_HISTORY_FULL:
+            shared_texts = [
+                m["content"]
+                for m in history_for_backend(self.history, "mistral", CLOUD_HISTORY_FULL)
+                if not m.get("cloud_content")
+            ]
         pseudo_candidates = pending_pseudonyms(
-            self.config, self._pseudo_table, user_text, self.selected_text
+            self.config, self._pseudo_table, user_text, self.selected_text,
+            shared_texts,
         )
         if self.backend == "mistral" and (elements or pseudo_candidates):
             self._show_inline_validation(user_text, elements, pseudo_candidates)
@@ -2871,9 +2913,17 @@ class ChatPoc(tk.Tk):
             # S4.1 : montrer les variantes floues attrapées (accent
             # oublié, coquille) : Germain voit QUELLE forme du texte a
             # déclenché le remplacement, pas seulement le terme déclaré.
+            detail = f"{cand['type'].lower()}, {cand['count']} occurrence(s)"
+            # S4.2 : un terme détecté dans l'historique partagé doit le
+            # dire : la question peut très bien ne pas le contenir
+            # (retour terrain S5 : « cette entreprise »).
+            if cand.get("shared_count"):
+                detail += (
+                    f" dont {cand['shared_count']} dans l'historique "
+                    "qui sera partagé au cloud"
+                )
             text = (
-                f"« {cand['term']} » → {cand['pseudo']} "
-                f"({cand['type'].lower()}, {cand['count']} occurrence(s))"
+                f"« {cand['term']} » → {cand['pseudo']} ({detail})"
             )
             variants = [
                 sample for sample in cand.get("samples", [])
@@ -2978,8 +3028,12 @@ class ChatPoc(tk.Tk):
         # entrée pseudonymisée sur sa version cloud (cloud_content) :
         # le terme réel ne re-quitte jamais la machine.
         mode = cloud_history_mode(self.config)
+        # S4.2 (ADR-28) : la table passe à history_for_api : en mode
+        # « tout partager », chaque entrée LOCALE partagée est
+        # pseudonymisée à la volée (jamais stockée dans la mémoire).
         send_history = history_for_api(
-            history_for_backend(self.history, backend, mode), backend
+            history_for_backend(self.history, backend, mode), backend,
+            self._pseudo_table or None,
         )
         trace_history = f"historique={len(self.history)} message(s)"
         if len(send_history) != len(self.history):

@@ -3114,3 +3114,218 @@ def test_transparency_refresh_wired_to_state_changes():
     assert "_show_transparency_preview" in build_source, (
         "le clic sur la ligne ouvre l'aperçu complet"
     )
+
+
+# ==================== S4.2 : pseudonymisation de l'historique partagé (ADR-28) ====================
+
+
+def test_history_for_api_pseudonymizes_shared_local_entries():
+    """S4.2 (retour terrain S5) : en « tout partager », un échange LOCAL
+    qui cite un terme protégé part au cloud PSEUDONYMISÉ à la volée ;
+    la mémoire locale (content réel) n'est jamais modifiée."""
+    history = [
+        poc.history_entry("user", "L'entreprise ECM compte 12 personnes", "ollama"),
+    ]
+    table = {"ECM": {"pseudo": "SOC_1A2B", "type": "SOCIETE"}}
+    api_view = poc.history_for_api(history, "mistral", table)
+    assert api_view[0]["content"] == (
+        "L'entreprise SOC_1A2B compte 12 personnes"
+    ), "l'entrée locale partagée doit partir codée"
+    assert history[0]["content"] == (
+        "L'entreprise ECM compte 12 personnes"
+    ), "la mémoire locale garde le texte réel, jamais stockée pseudonymisée"
+
+
+def test_history_for_api_cloud_content_wins_over_flyby():
+    """S4.2 : une entrée déjà pseudonymisée (cloud_content) ne subit PAS
+    de double traitement : sa version cloud reste prioritaire."""
+    history = [
+        poc.history_entry(
+            "user", "Ou en est ProjetBoite ?", "mistral",
+            cloud_content="Ou en est PROJ_9C21 ?",
+        ),
+    ]
+    table = {"ProjetBoite": {"pseudo": "PROJ_9C21", "type": "PROJET"}}
+    api_view = poc.history_for_api(history, "mistral", table)
+    assert api_view[0]["content"] == "Ou en est PROJ_9C21 ?"
+
+
+def test_history_for_api_without_table_or_local_unchanged():
+    """S4.2 : sans table, ou pour le backend local, rien ne change
+    (le local ne filtre ni ne pseudonymise jamais)."""
+    history = [
+        poc.history_entry("user", "L'entreprise ECM", "ollama"),
+        poc.history_entry("assistant", "D'accord sur ECM", "ollama"),
+    ]
+    no_table = poc.history_for_api(history, "mistral")
+    assert [m["content"] for m in no_table] == ["L'entreprise ECM", "D'accord sur ECM"]
+    table = {"ECM": {"pseudo": "SOC_1A2B", "type": "SOCIETE"}}
+    local_view = poc.history_for_api(history, "ollama", table)
+    assert [m["content"] for m in local_view] == (
+        ["L'entreprise ECM", "D'accord sur ECM"]
+    ), "le local garde tout, la table ne s'applique qu'au cloud"
+
+
+def test_pending_pseudonyms_detects_term_in_shared_history():
+    """S4.2 (LE bug terrain S5) : le terme protégé est cité uniquement
+    dans un échange LOCAL partagé ; la question cloud dit « cette
+    entreprise » sans le nommer : le candidat DOIT quand même être
+    proposé, avec l'origine indiquée."""
+    config = {
+        "pseudonymization_enabled": True,
+        "pseudonymization_terms": [{"term": "ECM", "type": "SOCIETE"}],
+    }
+    cands = poc.pending_pseudonyms(
+        config, {},
+        "Combien d'employés dans cette entreprise ?", "",
+        shared_texts=["L'entreprise ECM compte 12 personnes"],
+    )
+    assert len(cands) == 1, (
+        "un terme cité uniquement dans l'historique partagé doit déclencher le bloc"
+    )
+    assert cands[0]["term"] == "ECM"
+    assert cands[0]["count"] == 1
+    assert cands[0]["shared_count"] == 1
+    assert cands[0]["samples"] == ["ECM"]
+    assert cands[0]["pseudo"].startswith("SOC_")
+
+
+def test_pending_pseudonyms_counts_question_and_shared_separately():
+    """S4.2 : question ET historique partagé contiennent le terme :
+    le count cumule, shared_count ne compte que l'historique."""
+    config = {
+        "pseudonymization_enabled": True,
+        "pseudonymization_terms": [{"term": "ECM", "type": "SOCIETE"}],
+    }
+    cands = poc.pending_pseudonyms(
+        config, {}, "Parle d'ECM", "",
+        shared_texts=["ECM a grandi", "Rien ici"],
+    )
+    assert cands[0]["count"] == 2
+    assert cands[0]["shared_count"] == 1
+
+
+def test_pending_pseudonyms_shared_requires_switch():
+    """S4.2 : la détection dans l'historique partagé suit le même
+    switch que le reste : coupé = aucune proposition (choix explicite
+    de l'utilisateur, cohérent avec S4)."""
+    config = {
+        "pseudonymization_enabled": False,
+        "pseudonymization_terms": [{"term": "ECM", "type": "SOCIETE"}],
+    }
+    assert poc.pending_pseudonyms(
+        config, {}, "n'importe quoi", "", shared_texts=["ECM ici"],
+    ) == []
+
+
+def test_send_detects_shared_history_term_in_full_mode():
+    """S4.2 : en cloud « tout partager », un terme présent uniquement
+    dans l'historique LOCAL déclenche le bloc inline avant l'envoi :
+    rien ne part codé sans validation, rien ne fuit en clair sans
+    avoir été montré."""
+
+    class _FakeSharedSendApp(_FakeSendApp):
+        def __init__(self, history, config):
+            super().__init__(backend="mistral", question="Ou en est cette entreprise ?", config=config)
+            self.history = history
+
+    config = {
+        "pseudonymization_enabled": True,
+        "pseudonymization_terms": [{"term": "ECM", "type": "SOCIETE"}],
+        "cloud_history_mode": "full",
+    }
+    history = [
+        poc.history_entry("user", "L'entreprise ECM compte 12 personnes", "ollama"),
+    ]
+    app = _FakeSharedSendApp(history, config)
+    poc.ChatPoc._send(app)
+    assert len(app.blocks) == 1, "le bloc doit s'afficher : l'historique part au cloud"
+    assert not app.dispatched, "aucun envoi direct : validation d'abord"
+    candidates = app.blocks[0][2]
+    assert len(candidates) == 1
+    assert candidates[0]["term"] == "ECM"
+    assert candidates[0]["shared_count"] == 1
+
+
+def test_send_no_shared_scan_in_double_memory():
+    """S4.2 : en double mémoire, l'historique local NE PART PAS au
+    cloud : il n'y a rien à scanner, aucun candidat fantôme."""
+
+    class _FakeSharedSendApp(_FakeSendApp):
+        def __init__(self, history, config):
+            super().__init__(backend="mistral", question="Ou en est cette entreprise ?", config=config)
+            self.history = history
+
+    config = {
+        "pseudonymization_enabled": True,
+        "pseudonymization_terms": [{"term": "ECM", "type": "SOCIETE"}],
+        "cloud_history_mode": "cloud_only",
+    }
+    history = [
+        poc.history_entry("user", "L'entreprise ECM compte 12 personnes", "ollama"),
+    ]
+    app = _FakeSharedSendApp(history, config)
+    poc.ChatPoc._send(app)
+    assert not app.blocks, "rien ne part au cloud depuis le local : pas de bloc"
+    assert app.dispatched, "l'envoi part directement"
+
+
+def test_dispatch_send_passes_table_to_history_view():
+    """S4.2 : source-scan : _dispatch_send passe la table de la
+    conversation à history_for_api (pseudonymisation à la volée des
+    entrées partagées)."""
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert "_pseudo_table or None" in source, (
+        "la table doit voyager jusqu'à history_for_api"
+    )
+
+
+def test_shared_validation_then_flight_is_coded():
+    """S4.2 : bout en bout du correctif : Germain valide le terme
+    détecté dans l'historique partagé ; l'envoi cloud reçoit
+    l'historique local CODÉ et la question telle quelle."""
+    table = {"ECM": {"pseudo": "SOC_1A2B", "type": "SOCIETE"}}
+    history = [
+        poc.history_entry("user", "L'entreprise ECM compte 12 personnes", "ollama"),
+        poc.history_entry("assistant", "ECM est en croissance", "ollama"),
+        poc.history_entry("user", "Ou en est ProjetBoite ?", "mistral",
+                          cloud_content="Ou en est PROJ_9C21 ?"),
+    ]
+    send_history = poc.history_for_api(
+        poc.history_for_backend(history, "mistral", poc.CLOUD_HISTORY_FULL),
+        "mistral", table,
+    )
+    contents = [m["content"] for m in send_history]
+    assert contents == [
+        "L'entreprise SOC_1A2B compte 12 personnes",
+        "SOC_1A2B est en croissance",
+        "Ou en est PROJ_9C21 ?",
+    ], "partagé codé à la volée, cloud_content prioritaire"
+
+
+def test_transparency_preview_pseudonymizes_shared_history():
+    """S4.2 : l'aperçu S5 montre l'historique partagé TEL qu'il part
+    (codé à la volée) : fidélité E08, pas de divergence entre l'aperçu
+    et l'envoi réel."""
+    history = [
+        poc.history_entry("user", "L'entreprise ECM compte 12 personnes", "ollama"),
+    ]
+    table = {"ECM": {"pseudo": "SOC_1A2B", "type": "SOCIETE"}}
+    lines = poc.transparency_preview_lines(
+        "mistral", poc.CLOUD_HISTORY_FULL, history, "",
+        "Sois bref.", None, None, table,
+    )
+    joined = "\n".join(lines)
+    assert "SOC_1A2B" in joined
+    assert "ECM" not in joined, (
+        "l'aperçu ne doit pas montrer le terme réel pour ce qui part codé"
+    )
+
+
+def test_inline_validation_labels_shared_origin():
+    """S4.2 : source-scan : le Checkbutton du bloc annonce les
+    occurrences trouvées dans l'historique partagé (la question peut
+    ne pas contenir le terme, retour terrain S5)."""
+    source = inspect.getsource(poc.ChatPoc._show_inline_validation)
+    assert "shared_count" in source
+    assert "historique" in source
