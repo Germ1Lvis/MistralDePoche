@@ -90,6 +90,10 @@ Cap : séparation nette contexte local / conversation. Contenu :
   (02/01) : switch OFF par défaut, termes protégés déclarés avec leur
   type, validation par terme avant envoi cloud, codes type+hexa,
   traduction inverse au retour avec échecs visibles.
+- S4.1 (retour terrain S4, ADR-26) : détection floue : un accent
+  oublié ou une coquille faisait passer le terme en clair alors que
+  le modèle le reconnaissait ; Damerau-Levenshtein sur forme pliée,
+  tolérance par longueur, variantes affichées dans le bloc.
 - Pool : plusieurs conversations conservées (onglets, persistance).
 
 ## V1.5 « Confort » : ergonomie et persistance

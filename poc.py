@@ -35,6 +35,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import unicodedata
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
@@ -500,6 +501,141 @@ def _term_pattern(term: str):
     return re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)", re.IGNORECASE)
 
 
+def _strip_diacritics(text: str) -> str:
+    """S4.1 : retire les diacritiques (é -> e) par décomposition NFKD.
+
+    Gratuit et déterministe : aucune table d'accents à maintenir, toutes
+    les lettres accentuées du script latin passent par le même
+    mécanisme Unicode."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def match_fold(text: str) -> str:
+    """S4.1 (ADR-26) : forme de comparaison d'un texte : minuscules,
+    sans diacritiques, tout séparateur ramené à un espace unique.
+
+    Retour terrain S4 : la casse était déjà neutralisée, mais un accent
+    oublié faisait passer un terme en clair alors que le modèle le
+    reconnaissait très bien. Toutes les distances de S4.1 se mesurent
+    sur cette forme : casse, accents et espacements multiples ne
+    doivent JAMAIS faire passer un terme protégé."""
+    lowered = _strip_diacritics(text).lower()
+    return " ".join(re.sub(r"[^\w]+", " ", lowered).split())
+
+
+def damerau_levenshtein(a: str, b: str, cutoff: int = None) -> int:
+    """S4.1 (ADR-26) : distance de Damerau-Levenshtein, variante OSA
+    (transpositions comptées pour 1 : « algorihtme » vs « algorithme »
+    = 1, pas 2 : c'est la faute de frappe la plus fréquente, le plan
+    écarté les n-grammes et la phonétique, calibrés anglais).
+
+    cutoff = arrêt anticipé : dès que la meilleure valeur d'une ligne
+    dépasse le seuil, on renvoie cutoff+1 (sentinelle « au-delà »)
+    sans finir le calcul, et un écart de longueur manifeste est
+    tranché avant toute boucle : un contexte joint de plusieurs
+    dizaines de Ko ne doit jamais ramer sur une comparaison."""
+    if a == b:
+        return 0
+    len_a, len_b = len(a), len(b)
+    if cutoff is not None and abs(len_a - len_b) > cutoff:
+        return cutoff + 1
+    if len_a == 0:
+        return len_b
+    if len_b == 0:
+        return len_a
+    prev2 = None
+    prev = list(range(len_b + 1))
+    for i in range(1, len_a + 1):
+        current = [i] + [0] * len_b
+        for j in range(1, len_b + 1):
+            cost = 0 if a[i - 1] == b[j - 1] else 1
+            value = min(prev[j] + 1, current[j - 1] + 1, prev[j - 1] + cost)
+            if (
+                i > 1 and j > 1
+                and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]
+            ):
+                value = min(value, prev2[j - 2] + 1)
+            current[j] = value
+        if cutoff is not None and min(current) > cutoff:
+            return cutoff + 1
+        prev2 = prev
+        prev = current
+    return prev[len_b]
+
+
+def fuzzy_threshold(term_len: int) -> int:
+    """S4.1 (ADR-26) : tolérance de fautes selon la longueur du terme.
+
+    0 en dessous de 5 caractères (un fuzzy sur un mot court fabrique
+    des faux positifs : « chat » attraperait « char »), 1 de 5 à 8, 2 à
+    partir de 9 : un oubli de lettre ou une coquille est rattrapé,
+    jamais une réécriture. À 0, les fenêtres restent calculées : la
+    neutralisation casse/accents (match_fold) s'applique toujours,
+    seule la tolérance de faute est interdite."""
+    if term_len < 5:
+        return 0
+    if term_len < 9:
+        return 1
+    return 2
+
+
+def find_term_occurrences(text: str, term: str) -> list:
+    """S4.1 (ADR-26) : toutes les occurrences d'un terme dans un texte.
+
+    D'abord les occurrences EXACTES (regex S4, frontières de mot,
+    casse indifférente, distance 0), puis les occurrences FLUES : les
+    fenêtres de k-1, k et k+1 mots (k = mots du terme) sont comparées
+    au terme via match_fold (casse, accents et espacements
+    neutralisés) à distance de Damerau-Levenshtein bornée par
+    fuzzy_threshold ; les fenêtres rattrapent un espace inséré ou
+    supprimé dans le terme, le cutoff borne le coût. Toute fenêtre
+    chevauchant une occurrence déjà retenue est écartée (pas de
+    double remplacement). Chaque occurrence = {"start", "end",
+    "seen", "distance"} : seen = texte original aperçu, distance =
+    0 pour une reconnaissance exacte, sinon le nombre d'éditions."""
+    occurrences = [
+        {"start": m.start(), "end": m.end(), "seen": m.group(0), "distance": 0}
+        for m in _term_pattern(term).finditer(text)
+    ]
+    if not text:
+        return occurrences
+    folded_term = match_fold(term)
+    threshold = fuzzy_threshold(len(folded_term))
+    word_count = len(folded_term.split())
+    tokens = [
+        (m.start(), m.end(), match_fold(m.group(0)))
+        for m in re.finditer(r"\w+", text)
+    ]
+    low = len(folded_term) - threshold
+    high = len(folded_term) + threshold
+    for size in (word_count - 1, word_count, word_count + 1):
+        if size < 1:
+            continue
+        for start_idx in range(0, max(0, len(tokens) - size + 1)):
+            window = tokens[start_idx:start_idx + size]
+            joined = " ".join(token[2] for token in window)
+            if not (low <= len(joined) <= high):
+                continue
+            win_start, win_end = window[0][0], window[-1][1]
+            if any(
+                win_start < occ["end"] and occ["start"] < win_end
+                for occ in occurrences
+            ):
+                continue
+            distance = damerau_levenshtein(joined, folded_term, cutoff=threshold)
+            if distance > threshold:
+                continue
+            occurrences.append({
+                "start": win_start,
+                "end": win_end,
+                "seen": text[win_start:win_end],
+                "distance": distance,
+            })
+    occurrences.sort(key=lambda occ: occ["start"])
+    return occurrences
+
+
 def apply_pseudonyms(text: str, table: dict) -> str:
     """S4 : remplace chaque terme de la table par son pseudonyme.
 
@@ -507,9 +643,14 @@ def apply_pseudonyms(text: str, table: dict) -> str:
     Insensible à la casse, toutes les occurrences, le reste est
     laissé tel quel. Le texte sans aucun terme détecté revient
     inchangé (aucune trace, aucun reshape).
-    """
+
+    S4.1 (ADR-26) : le repérage passe par find_term_occurrences : les
+    variantes proches du terme (accent oublié, coquille, espace
+    inséré) sont remplacées comme le terme exact, une fois le terme
+    validé. Rien ne change pour les occurrences exactes."""
     for term in sorted(table, key=len, reverse=True):
-        text = _term_pattern(term).sub(table[term]["pseudo"], text)
+        for occ in reversed(find_term_occurrences(text, term)):
+            text = text[:occ["start"]] + table[term]["pseudo"] + text[occ["end"]:]
     return text
 
 
@@ -522,9 +663,16 @@ def pending_pseudonyms(config: dict, table: dict, user_text: str, context_text: 
     PROPOSÉ ici (le bloc de validation l'affiche) mais n'entre
     dans la table qu'au clic de validation : un candidat décoché
     ou un envoi local ne réserve rien. Retourne une liste de
-    dicts {"term", "type", "pseudo", "count"} (count = occurrences
-    cumulées dans la question et le texte joint).
-    """
+    dicts {"term", "type", "pseudo", "count", "samples"} : count =
+    occurrences cumulées dans la question et le texte joint,
+    samples = formes aperçues (max 3), qui alimentent l'affichage
+    des variantes dans le bloc.
+
+    S4.1 (ADR-26) : la détection est FLUE. Retour terrain S4 : un
+    accent oublié ou une coquille faisait passer le terme en clair
+    alors que le modèle le reconnaissait très bien. Maintenant une
+    occurrence EXACTE ou PROCHE déclenche le bloc (find_term_occurrences),
+    et chaque variante détectée est montrée avant l'envoi."""
     if not pseudonymization_enabled(config):
         return []
     texts = [t for t in (user_text, context_text) if t]
@@ -536,14 +684,25 @@ def pending_pseudonyms(config: dict, table: dict, user_text: str, context_text: 
         term = declared["term"]
         if term in table:
             continue  # déjà attribué : même pseudo pour toute la conversation
-        count = sum(len(_term_pattern(term).findall(t)) for t in texts)
-        if not count:
+        occurrences = [
+            occ
+            for text in texts
+            for occ in find_term_occurrences(text, term)
+        ]
+        if not occurrences:
             continue
+        samples = []
+        for occ in occurrences:
+            if occ["seen"] not in samples:
+                samples.append(occ["seen"])
+            if len(samples) >= 3:
+                break
         candidates.append({
             "term": term,
             "type": declared["type"],
             "pseudo": generate_pseudo(declared["type"], taken),
-            "count": count,
+            "count": len(occurrences),
+            "samples": samples,
         })
         taken.add(candidates[-1]["pseudo"])
     return candidates
@@ -2100,8 +2259,10 @@ class ChatPoc(tk.Tk):
                 "remplacés par des codes (ex PERS_3F7A) déclarés au modèle "
                 "comme noms masqués ; sa réponse est retraduite en local, "
                 "les échecs de traduction sont affichés. Chaque remplacement "
-                "se valide terme par terme avant l'envoi. La table des codes "
-                "est propre à chaque conversation (🧹)."
+                "se valide terme par terme avant l'envoi. Les variantes "
+                "proches (accent oublié, faute de frappe) sont détectées et "
+                "montrées avant l'envoi. La table des codes est propre à "
+                "chaque conversation (🧹)."
             ),
         ).pack(fill="x", padx=6, pady=(2, 0))
         pseudo_switch_row = tk.Frame(pseudo_frame, bg=BG)
@@ -2575,12 +2736,23 @@ class ChatPoc(tk.Tk):
         bar = tk.Frame(self.conversation, bg=BG)
         for cand in pseudo_candidates or []:
             var = tk.BooleanVar(value=True)
+            # S4.1 : montrer les variantes floues attrapées (accent
+            # oublié, coquille) : Germain voit QUELLE forme du texte a
+            # déclenché le remplacement, pas seulement le terme déclaré.
+            text = (
+                f"« {cand['term']} » → {cand['pseudo']} "
+                f"({cand['type'].lower()}, {cand['count']} occurrence(s))"
+            )
+            variants = [
+                sample for sample in cand.get("samples", [])
+                if match_fold(sample) != match_fold(cand["term"])
+            ]
+            if variants:
+                text += " ; variantes détectées : " + ", ".join(
+                    f"« {variant} »" for variant in variants
+                )
             tk.Checkbutton(
-                bar, anchor="w", bg=BG, variable=var,
-                text=(
-                    f"« {cand['term']} » → {cand['pseudo']} "
-                    f"({cand['type'].lower()}, {cand['count']} occurrence(s))"
-                ),
+                bar, anchor="w", bg=BG, variable=var, text=text,
             ).pack(fill="x", padx=(10, 4))
             checks.append({"candidate": cand, "var": var})
         buttons = tk.Frame(bar, bg=BG)

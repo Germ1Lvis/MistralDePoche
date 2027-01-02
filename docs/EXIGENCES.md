@@ -93,6 +93,11 @@ Cadrage V1.4 validé par Germain (01/01) : 6 stories, une par lot.
   bloc de validation inline par terme, déclaration des codes par
   type dans le dernier message user, retraduction sans streaming,
   échecs de remapping affichés.
+  S4.1 (retour terrain, ADR-26) : détection FLUE des occurrences :
+  accent oublié, casse, coquille ou espace inséré ne font plus
+  passer un terme en clair (Damerau-Levenshtein sur forme pliée,
+  tolérance adaptative, variantes montrées dans le bloc avant
+  envoi ; filet automatique pour les termes déjà validés).
 - S5 : transparence : ligne permanente (contexte=N car., historique=N
   messages) + aperçu complet de ce qui part sur clic (arbitrage
   Germain : les deux).
