@@ -77,6 +77,12 @@ Cap : séparation nette contexte local / conversation. Contenu :
 - E08 : quand une conversation à contexte local interroge le cloud, n'envoyer
   que la requête nécessaire ; périmètre d'envoi visible et paramétrable ;
   aucun contexte bibliothèque/dossier ne part sans décision explicite.
+- Cadrage validé (01/01) : S1 badge + mémoire du backend par échange,
+  S2 filtre d'historique réglable (défaut : double mémoire), S3
+  validation inline du texte joint, S4 pseudonymisation déclarative v1
+  (E09-v1 avancée : table par conversation, switch non systématique),
+  S5 transparence ligne + aperçu, S6 question isolée. Une story par lot,
+  test terrain entre chaque.
 - Pool : plusieurs conversations conservées (onglets, persistance).
 
 ## V1.5 « Confort » : ergonomie et persistance

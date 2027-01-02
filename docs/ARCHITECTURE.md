@@ -386,6 +386,31 @@ explicite, persisté dans config.json).
   le 2e lancement sans relais (on perdrait le clic droit : le fichier
   doit arriver quelque part).
 
+### ADR-21 : chaque échange mémorise son backend (V1.4 S1)
+- Décision (cadrage E08 validé 01/01) : chaque entrée de l'historique
+  enregistre le backend qui l'a traitée (`{"role", "content", "backend"}`),
+  via le helper `history_entry`. C'est la fondation du filtre
+  d'historique (S2) : pour ne faire partir que les échanges cloud, il
+  faut d'abord savoir lesquels sont cloud. Le badge LOCAL/CLOUD sous
+  chaque échange existait déjà à l'affichage ; c'est la MÉMOIRE qui
+  manquait.
+- Piège repéré à l'implémentation : `build_messages` passait
+  l'historique TEL QUEL dans le payload (`messages.extend(history)`) :
+  la nouvelle clé `backend` serait partie vers l'API (rejet possible
+  du payload par l'API, fuite d'information au passage). Correction :
+  `build_messages` ne fait plus passer que `role` et `content` de
+  chaque entrée ; toute métadonnée locale de l'historique reste
+  locale, par construction.
+- Conséquences : ↩️ et 🧹 manipulent des entrées sans se soucier de la
+  clé (seul `role` les intéresse) ; `_copy_last_reply` lit `content` ;
+  les tests existants de `build_messages` restent valides (l'historique
+  de test n'a pas de métadonnées, la sortie est identique).
+- Alternatives écartées : historique parallèle de badges (deux
+  structures à maintenir en phase, risque de divergence) ; préfixe du
+  contenu par une balise (pollue le texte envoyé et le contexte de
+  tokens) ; envoyer la clé `backend` telle quelle (fuite + risque de
+  rejet API).
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non

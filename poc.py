@@ -294,6 +294,13 @@ def update_models_confirm(names: list) -> str:
     )
 
 
+def history_entry(role: str, content: str, backend: str) -> dict:
+    """S1 (V1.4, ADR-21) : un échange mémorisé porte le backend qui l'a
+    traité. Cette métadonnée est LOCALE : build_messages ne fait passer
+    que role et content vers l'API."""
+    return {"role": role, "content": content, "backend": backend}
+
+
 def build_messages(
     selected_text: str, history: list, user_text: str, images: list = None,
     system_prompt: str = None,
@@ -324,7 +331,11 @@ def build_messages(
     """
     system = system_prompt or SYSTEM_PROMPT
     messages = [{"role": "system", "content": system}]
-    messages.extend(history)
+    # S1 (V1.4, ADR-21) : l'historique peut porter des métadonnées
+    # locales (backend) ; seuls role et content partent vers l'API.
+    messages.extend(
+        {"role": m["role"], "content": m["content"]} for m in history
+    )
     user_content = user_text
     if selected_text:
         user_content += (
@@ -2156,7 +2167,7 @@ class ChatPoc(tk.Tk):
                 self.selected_text, self.history, user_text,
                 system_prompt=effective_system_prompt(self.config),
             )
-        self.history.append({"role": "user", "content": user_text})
+        self.history.append(history_entry("user", user_text, backend))
         self._append(f"{backend_badge(backend, model)}\n\n", "meta")
         self._append("✨ ", "assistant")
         self._append_thinking()
@@ -2258,7 +2269,7 @@ class ChatPoc(tk.Tk):
             if generation != self._generation:
                 return  # S5 : interruption pendant la traduction locale
             if reply_text:
-                self.history.append({"role": "assistant", "content": reply_text})
+                self.history.append(history_entry("assistant", reply_text, backend))
                 if images:
                     # Rien n'a été streamé : afficher la traduction finale.
                     post(self._clear_thinking)

@@ -70,6 +70,26 @@ exporter tout le contexte ; n'envoyer que la requête nécessaire ; rendre le
 périmètre d'envoi visible et paramétrable par conversation. Prérequis
 technique : séparer clairement contexte local (bibliothèque, fichiers) et
 conversation.
+Cadrage V1.4 validé par Germain (01/01) : 6 stories, une par lot.
+- S1 : chaque échange mémorise et affiche son backend (badge LOCAL/CLOUD,
+  fondation du filtre). Critère : l'historique enregistre le backend de
+  chaque question et réponse, sans que cette trace parte vers l'API.
+- S2 : filtre d'historique RÉGLABLE (arbitrage Germain) : double mémoire
+  (le cloud ne voit que les échanges faits en cloud, défaut recommandé)
+  ou tout-part-mais-visible avec purge.
+- S3 : validation inline OBLIGATOIRE du contexte texte (sélection, .txt,
+  .md) avant envoi cloud, comme pdf/image (arbitrage Germain).
+- S4 : pseudonymisation déclarative v1 (tranche E09 avancée en V1.4) :
+  switch OFF par défaut, table par conversation, pseudos générés par
+  l'app (type + hexa court), déclaration de variables dans le contexte
+  envoyé, validation par terme avant envoi, traduction inverse au
+  retour avec échecs visibles (arbitrages Germain).
+- S5 : transparence : ligne permanente (contexte=N car., historique=N
+  messages) + aperçu complet de ce qui part sur clic (arbitrage
+  Germain : les deux).
+- S6 : question isolée : envoi sans contexte ni historique en un clic.
+Hors périmètre V1.4 : auto-détection des entités (NER), pseudonymes
+générés automatiquement, prédiction d'impact : reste E09/V3.0.
 
 ### E09 : anonymisation bidirectionnelle
 Un « traducteur » local qui remplace les noms et données sensibles par des
