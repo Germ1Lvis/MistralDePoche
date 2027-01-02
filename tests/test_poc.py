@@ -2662,3 +2662,164 @@ def test_settings_panel_pseudonymization_frame():
     )
     assert "PSEUDO_TYPE_PREFIXES" in source, "choix du type parmi les types connus"
     assert "rebuild_pseudo_terms()" in source, "la liste se reconstruit à chaque modif"
+
+
+# ==================== S4.1 : détection floue (ADR-26) ====================
+
+
+def test_match_fold_neutralizes_case_accents_separators():
+    """S4.1 : la forme de comparaison neutralise casse, accents,
+    séparateurs multiples et ponctuation : « Jéan  DUPONT »,
+    « jean dupont » et « JEAN-DUPONT » partagent la même forme."""
+    assert poc.match_fold("Jéan  DUPONT") == "jean dupont"
+    assert poc.match_fold("jean dupont") == "jean dupont"
+    assert poc.match_fold("JEAN-DUPONT") == "jean dupont"
+    assert poc.match_fold("ProjetBoite") == "projetboite"
+    assert poc.match_fold("Projet, Boite !") == "projet boite"
+
+
+def test_damerau_levenshtein_distances():
+    """S4.1 : distances de référence : kitten/sitting = 3, et la
+    transposition (la coquille la plus fréquente) compte pour 1,
+    c'est tout l'intérêt de Damerau-Levenshtein sur Levenshtein."""
+    assert poc.damerau_levenshtein("kitten", "sitting") == 3
+    assert poc.damerau_levenshtein("algorithme", "algorihtme") == 1
+    assert poc.damerau_levenshtein("ca", "ac") == 1
+    assert poc.damerau_levenshtein("projetboite", "projetboite") == 0
+    assert poc.damerau_levenshtein("", "abc") == 3
+
+
+def test_damerau_levenshtein_cutoff_sentinel():
+    """S4.1 : le cutoff est une sentinelle de performance : au-delà
+    du seuil (écart de longueur manifeste ou ligne dépassée), la
+    réponse est cutoff+1 sans finir le calcul."""
+    assert poc.damerau_levenshtein("projetboite", "avance", cutoff=2) == 3
+    assert poc.damerau_levenshtein("ab", "abcdefgh", cutoff=2) == 3
+    assert poc.damerau_levenshtein("projetboite", "projectboite", cutoff=2) == 1
+
+
+def test_fuzzy_threshold_by_term_length():
+    """S4.1 : tolérance adaptative : 0 sous 5 caractères (pas de faux
+    positifs sur les mots courts), 1 de 5 à 8, 2 à partir de 9."""
+    assert poc.fuzzy_threshold(4) == 0
+    assert poc.fuzzy_threshold(5) == 1
+    assert poc.fuzzy_threshold(8) == 1
+    assert poc.fuzzy_threshold(9) == 2
+    assert poc.fuzzy_threshold(30) == 2
+
+
+def test_find_term_occurrences_exact_and_positions():
+    """S4.1 : les occurrences exactes gardent leurs positions et une
+    distance 0 ; la casse ne change rien ; un texte sans le terme ne
+    détecte rien."""
+    occs = poc.find_term_occurrences(
+        "Jean Dupont vient, JEAN DUPONT part", "Jean Dupont"
+    )
+    assert [(o["start"], o["end"], o["distance"]) for o in occs] == [
+        (0, 11, 0), (19, 30, 0),
+    ]
+    assert poc.find_term_occurrences("rien à voir", "Jean Dupont") == []
+
+
+def test_find_term_occurrences_accent_costs_nothing():
+    """S4.1 (retour terrain S4) : un accent oublié ou une casse
+    différente est reconnu à distance 0 : la comparaison se fait sur
+    la forme pliée, l'accent ne doit JAMAIS faire passer un terme."""
+    occs = poc.find_term_occurrences("Parle de Berengere Dubois", "Bérengère Dubois")
+    assert len(occs) == 1
+    assert occs[0]["seen"] == "Berengere Dubois"
+    assert occs[0]["distance"] == 0
+
+
+def test_find_term_occurrences_typo_and_inserted_space():
+    """S4.1 : une coquille (ProjectBoite, distance 1) et un espace
+    inséré dans le terme (Projet Boite) sont reconnus, avec la
+    distance réelle pour l'affichage."""
+    occs = poc.find_term_occurrences("Ou en est ProjectBoite ?", "ProjetBoite")
+    assert len(occs) == 1
+    assert occs[0]["seen"] == "ProjectBoite"
+    assert occs[0]["distance"] == 1
+    occs = poc.find_term_occurrences("Ou en est Projet Boite ?", "ProjetBoite")
+    assert len(occs) == 1
+    assert occs[0]["seen"] == "Projet Boite"
+
+
+def test_find_term_occurrences_no_fuzzy_on_short_terms():
+    """S4.1 : sous 5 caractères, AUCUNE tolérance de faute (« Jeen »
+    ne rattrape pas « Jean ») ; la neutralisation casse/accents reste
+    active (« Jéan » et « JEAN » sont reconnus, distance 0)."""
+    assert poc.find_term_occurrences("Jeen dit", "Jean") == []
+    occs = poc.find_term_occurrences("Jéan et JEAN", "Jean")
+    assert [o["seen"] for o in occs] == ["Jéan", "JEAN"]
+    assert all(o["distance"] == 0 for o in occs)
+
+
+def test_find_term_occurrences_no_false_positive():
+    """S4.1 : pas de faux positif : « Bonjour Dupont » ne détecte pas
+    « Jean Dupont » (la distance réelle dépasse le seuil), et « Le
+    meeting avance » ne détecte pas « ProjetBoite » malgré un
+    voisinage de longueur."""
+    assert poc.find_term_occurrences("Bonjour Dupont", "Jean Dupont") == []
+    assert poc.find_term_occurrences("Le meeting avance", "ProjetBoite") == []
+
+
+def test_apply_pseudonyms_replaces_fuzzy_variants():
+    """S4.1 : une fois le terme validé (en table), ses variantes
+    proches partent codées comme lui : le filet est automatique après
+    la validation, la traduction inverse réaffiche le terme réel."""
+    table = {"Jean Dupont": {"pseudo": "PERS_3F7A", "type": "PERSONNE"}}
+    out = poc.apply_pseudonyms("Jean Dupond a appelé", table)
+    assert "PERS_3F7A" in out
+    assert "Dupond" not in out
+    table2 = {"ProjetBoite": {"pseudo": "PROJ_9C21", "type": "PROJET"}}
+    out = poc.apply_pseudonyms("ProjetBoîte ou projetboite ?", table2)
+    assert out == "PROJ_9C21 ou PROJ_9C21 ?"
+
+
+def test_pending_pseudonyms_detects_variant_only():
+    """S4.1 (LE bug terrain) : un message qui ne contient QUE la
+    variante fautive du terme (jamais la forme exacte) déclenche
+    quand même le bloc : rien ne part voilé sans être montré."""
+    config = {
+        "pseudonymization_enabled": True,
+        "pseudonymization_terms": [{"term": "ProjetBoite", "type": "PROJET"}],
+    }
+    cands = poc.pending_pseudonyms(config, {}, "Ou en est ProjectBoite ?", "")
+    assert len(cands) == 1
+    assert cands[0]["count"] == 1
+    assert cands[0]["samples"] == ["ProjectBoite"]
+    # la neutralisation casse seule reste un candidat ordinaire
+    cands = poc.pending_pseudonyms(config, {}, "ou en est projetboite ?", "")
+    assert len(cands) == 1
+
+
+def test_pending_pseudonyms_samples_distinct_forms():
+    """S4.1 : quand la question mélange forme exacte et variantes, le
+    count additionne tout et les samples gardent les formes
+    distinctes aperçues (max 3) pour l'affichage des variantes."""
+    config = {
+        "pseudonymization_enabled": True,
+        "pseudonymization_terms": [{"term": "ProjetBoite", "type": "PROJET"}],
+    }
+    cands = poc.pending_pseudonyms(
+        config, {},
+        "ProjetBoite et ProjectBoite, sans oublier ProjetBoîte", "",
+    )
+    assert cands[0]["count"] == 3
+    assert set(cands[0]["samples"]) == {"ProjetBoite", "ProjectBoite", "ProjetBoîte"}
+
+
+def test_show_inline_validation_labels_variants():
+    """S4.1 : le bloc de validation affiche les variantes détectées à
+    côté du terme proposé, filtrées par la forme pliée : une simple
+    différence de casse n'est pas une variante, une coquille oui."""
+    source = inspect.getsource(poc.ChatPoc._show_inline_validation)
+    assert "variantes détectées" in source
+    assert "match_fold" in source
+
+
+def test_settings_panel_mentions_fuzzy_detection():
+    """S4.1 : le cadre Pseudonymisation du panneau Paramètres annonce
+    la détection des variantes proches (source-scan du libellé)."""
+    source = inspect.getsource(poc.ChatPoc._open_models_panel)
+    assert "faute de frappe" in source

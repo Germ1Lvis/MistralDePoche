@@ -564,6 +564,50 @@ explicite, persisté dans config.json).
   non).
 
 
+### ADR-26 : détection floue des termes protégés (V1.4 S4.1)
+
+- Contexte (retour terrain S4, 02/01) : la détection v1 était
+  insensible à la casse mais STRICTE sur les accents et les
+  caractères : un accent oublié ou une coquille (« ProjetBoîte »,
+  « ProjectBoite ») faisait passer le terme EN CLAIR alors que le
+  modèle de l'API le reconnaissait sans peine : c'est exactement le
+  trou que la pseudonymisation devait boucher. Germain demande du
+  fuzzy matching (regex, Levenshtein, n-grammes, phonétique) et
+  laisse le choix de la technique.
+- Décision : Damerau-Levenshtein (variante OSA, transpositions
+  comptées pour 1 : la coquille la plus fréquente) sur une forme
+  pliée `match_fold` (NFKD : é -> e, minuscules, séparateurs
+  compactés). L'accent oublié devient GRATUIT (distance 0) :
+  déterministe, aucune table à maintenir. N-grammes écartés
+  (technique d'INDEXATION, surkill pour comparer un terme à des
+  fenêtres) ; phonétique écartée (Soundex/Metaphone calibrés
+  anglais, dangereux en français : « Therese »/« Teresa »).
+- Tolérance adaptative `fuzzy_threshold` sur la longueur du terme
+  plié : 0 sous 5 caractères (un fuzzy sur un mot court fabrique
+  des faux positifs : « chat » attraperait « char »), 1 de 5 à 8,
+  2 à partir de 9. À 0, les fenêtres restent calculées : casse et
+  accents restent neutralisés, seule la faute de frappe est
+  interdite.
+- `find_term_occurrences` : occurrences exactes (regex ADR-25,
+  frontières de mot) PUIS fenêtres de k-1, k et k+1 mots (k = mots
+  du terme, rattrape un espace inséré ou supprimé), pré-filtre de
+  longueur et cutoff early-exit dans l'OSA (un contexte joint de
+  plusieurs dizaines de Ko ne rame jamais). Toute fenêtre chevauchant
+  une occurrence déjà retenue est écartée (pas de double
+  remplacement).
+- Philosophie E08 préservée : le flou ne remplace JAMAIS en silence.
+  Un terme non encore validé : une occurrence EXACTE ou PROCHE
+  déclenche le bloc inline, et chaque variante attrapée est
+  AFFICHÉE (« variantes détectées : « ProjectBoite » ») à côté du
+  terme déclaré. Un terme validé (en table) : le filet devient
+  automatique, ses variantes partent codées comme lui.
+- Limites assumées : une paraphrase du terme (« le projet de la
+  boîte ») reste indétectable ; un mot très proche d'un terme long
+  peut être attrapé à distance 2 (c'est le but, et il est montré
+  avant envoi) ; les termes de moins de 5 caractères ne
+  rattrapent QUE casse et accents.
+
+
 ## Conventions imposées
 
 - Apostrophes droites, guillemets droits, pas de caractères Unicode non
