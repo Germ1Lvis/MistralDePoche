@@ -2295,10 +2295,16 @@ def test_send_text_only_cloud_goes_direct():
 def test_send_passes_context_length_to_elements_summary():
     """Source-scan : _send passe bien la taille du contexte texte à
     online_elements_summary ; l'obligation S3 (le TEXTE déclenche le
-    bloc) ne doit pas pouvoir régresser en silence."""
+    bloc) ne doit pas pouvoir régresser en silence. S6 : hors question
+    isolée, c'est bien le contexte joint qui alimente le résumé ; en
+    question isolée, le contexte ne part pas et ne doit pas y figurer."""
     source = inspect.getsource(poc.ChatPoc._send)
-    assert 'online_elements_summary(image_names, len(self.selected_text or ""))' in source, (
-        "la taille du contexte texte doit alimenter le résumé d'éléments"
+    assert 'online_elements_summary(image_names, len(scan_text))' in source, (
+        "la taille du texte scanné (contexte joint, vide en question isolée) "
+        "doit alimenter le résumé d'éléments"
+    )
+    assert 'scan_text = "" if isolated else (self.selected_text or "")' in source, (
+        "en question isolée, le contexte ne doit pas déclencher le bloc S3"
     )
 
 
@@ -2635,8 +2641,9 @@ def test_dispatch_send_pseudonymized_flow():
     assert "apply_pseudonyms(user_text" in source, (
         "la question envoyée au cloud doit être pseudonymisée"
     )
-    assert "apply_pseudonyms(\n                    self.selected_text" in source, (
-        "le texte joint doit être pseudonymisé lui aussi"
+    assert "apply_pseudonyms(\n                    pseudo_context" in source, (
+        "le texte joint doit être pseudonymisé lui aussi (quand il part : "
+        "en question isolée, pseudo_context est vide, ADR-29)"
     )
     assert "pseudo_notes=pseudo_notes" in source, (
         "la déclaration des pseudonymes doit partir dans le payload"
@@ -3099,7 +3106,7 @@ def test_transparency_refresh_wired_to_state_changes():
     cliquable vers l'aperçu."""
     for name in (
         "_set_context", "_switch_backend", "_new_conversation",
-        "_forget_last", "_open_models_panel",
+        "_forget_last", "_open_models_panel", "_toggle_isolated",
     ):
         source = inspect.getsource(getattr(poc.ChatPoc, name))
         assert "_refresh_transparency" in source, (
@@ -3329,3 +3336,273 @@ def test_inline_validation_labels_shared_origin():
     source = inspect.getsource(poc.ChatPoc._show_inline_validation)
     assert "shared_count" in source
     assert "historique" in source
+
+
+# ==================== S6 : question isolée (ADR-29) ====================
+
+
+def test_transparency_line_isolated_says_nothing_leaves():
+    """S6 : question isolée armée -> la ligne permanente ne compte plus
+    les éléments qui ne partiront pas : elle le dit en clair, pour le
+    cloud comme pour le local."""
+    history = [
+        poc.history_entry("user", "Q cloud", "mistral"),
+        poc.history_entry("user", "Q locale", "ollama"),
+    ]
+    line = poc.transparency_line(
+        "mistral", poc.CLOUD_HISTORY_FULL, history, 512, isolated=True,
+    )
+    assert "question isolée" in line
+    assert "aucun contexte" in line
+    assert "aucun historique" in line
+    assert "512" not in line, "le contexte ne part pas : sa taille disparaît"
+    assert "2" not in line.split("isolée")[1], (
+        "l'historique ne part pas : plus de compteur de messages"
+    )
+
+
+def test_transparency_line_isolated_off_by_default():
+    """S6 : sans le drapeau, la ligne garde son comportement S5 (le
+    paramètre isolated ne change rien par défaut)."""
+    history = [
+        poc.history_entry("user", "Q cloud", "mistral"),
+        poc.history_entry("user", "Q locale", "ollama"),
+    ]
+    line = poc.transparency_line("mistral", poc.CLOUD_HISTORY_FULL, history, 512)
+    assert "question isolée" not in line
+    assert "contexte 512 car." in line
+    assert "historique 2 message(s)" in line
+
+
+def test_transparency_preview_isolated_omits_history_and_context():
+    """S6 : l'aperçu reste fidèle à l'envoi réel (E08) : question isolée
+    -> historique vide, contexte absent, ligne dédiée ; le contenu
+    mémorisé ne doit PAS apparaître."""
+    history = [poc.history_entry("user", "QUESTION MEMORISEE", "mistral")]
+    lines = poc.transparency_preview_lines(
+        "mistral", poc.CLOUD_HISTORY_FULL, history, "CONTEXT-secret",
+        "Sois bref.", None, None, None, isolated=True,
+    )
+    joined = "\n".join(lines)
+    assert "Mode question isolée" in joined
+    assert "Historique envoyé : vide" in joined
+    assert "Contexte joint : aucun" in joined
+    assert "QUESTION MEMORISEE" not in joined, (
+        "l'historique ne part pas : il ne doit pas s'afficher"
+    )
+    assert "CONTEXT-secret" not in joined, (
+        "le contexte ne part pas : il ne doit pas s'afficher"
+    )
+
+
+def test_refresh_transparency_passes_isolated_flag():
+    """S6 : le refresh de la ligne propage l'état isolé : armé, la
+    ligne permanente affiche « question isolée »."""
+
+    class FakeLabel:
+        def __init__(self):
+            self.configured = None
+
+        def config(self, **kwargs):
+            self.configured = kwargs.get("text")
+
+    class FakeApp:
+        def __init__(self):
+            self.backend = "mistral"
+            self.config = {}
+            self.history = [poc.history_entry("user", "Q", "mistral")]
+            self.selected_text = "du texte"
+            self.isolated_mode = True
+            self.transparency_label = FakeLabel()
+
+    app = FakeApp()
+    poc.ChatPoc._refresh_transparency(app)
+    assert "question isolée" in app.transparency_label.configured
+
+
+def test_toggle_isolated_updates_button_note_and_transparency():
+    """S6 : le clic 📍 arme/désarme le mode, met à jour le bouton (état
+    visible), annonce le changement dans le fil et rafraîchit la ligne
+    de transparence."""
+
+    class FakeButton:
+        def __init__(self):
+            self.configured = None
+
+        def config(self, **kwargs):
+            self.configured = kwargs
+
+    class FakeApp:
+        def __init__(self):
+            self.isolated_mode = False
+            self.isolated_btn = FakeButton()
+            self.notes = []
+            self.refreshed = 0
+
+        def _append(self, text, tag):
+            self.notes.append(text)
+
+        def _refresh_isolated_button(self):
+            poc.ChatPoc._refresh_isolated_button(self)
+
+        def _refresh_transparency(self):
+            self.refreshed += 1
+
+    app = FakeApp()
+    poc.ChatPoc._toggle_isolated(app)
+    assert app.isolated_mode is True, "le 1er clic arme le mode"
+    assert app.isolated_btn.configured.get("text") == "📍 Question isolée : ACTIVE"
+    assert app.isolated_btn.configured.get("bg") == poc.ACCENT
+    assert any("activée" in note for note in app.notes)
+    assert app.refreshed == 1, "la ligne de transparence suit le toggle"
+
+    poc.ChatPoc._toggle_isolated(app)
+    assert app.isolated_mode is False, "le 2e clic désarme le mode (sticky)"
+    assert app.isolated_btn.configured.get("text") == "📍 Question isolée"
+    assert any("désactivée" in note for note in app.notes)
+
+
+def test_refresh_isolated_button_tolerant_before_ui():
+    """S6 : avant la construction du bouton (appels pendant le
+    démarrage), le refresh ne lève pas."""
+
+    class FakeApp:
+        isolated_mode = True
+
+    poc.ChatPoc._refresh_isolated_button(FakeApp())  # ne doit pas lever
+
+
+def test_send_isolated_skips_context_block_and_history_scan():
+    """S6 : armée, une question cloud avec un contexte joint contenant
+    un terme protégé ne déclenche NI le bloc S3 (le contexte ne part
+    pas) NI le scan S4 : l'envoi part direct. Non armée, le bloc
+    revient (contraste : l'obligation S3 est intacte hors mode isolé)."""
+    config = {
+        "pseudonymization_enabled": True,
+        "pseudonymization_terms": [
+            {"term": "ECM", "type": "SOCIETE"},
+        ],
+    }
+    app = _FakeSendApp(
+        backend="mistral", selected_text="CONTENU SECRET ECM", config=config,
+    )
+    app.isolated_mode = True
+    poc.ChatPoc._send(app)
+    assert not app.blocks, (
+        "question isolée : le contexte ne part pas, pas de bloc S3"
+    )
+    assert not app.blocks and app.dispatched, "l'envoi part direct"
+
+    app2 = _FakeSendApp(
+        backend="mistral", selected_text="CONTENU SECRET ECM", config=config,
+    )
+    poc.ChatPoc._send(app2)
+    assert len(app2.blocks) == 1, (
+        "hors mode isolé, le contexte texte déclenche toujours le bloc S3"
+    )
+    assert not app2.dispatched
+
+
+def test_send_isolated_still_scans_question_for_pseudonyms():
+    """S6 : la question, elle, part toujours : un terme protégé dans la
+    question doit toujours être proposé par le bloc S4, même isolé."""
+    config = {
+        "pseudonymization_enabled": True,
+        "pseudonymization_terms": [
+            {"term": "ECM", "type": "SOCIETE"},
+        ],
+    }
+    app = _FakeSendApp(
+        backend="mistral", selected_text="", question="parle-moi d'ECM",
+        config=config,
+    )
+    app.isolated_mode = True
+    poc.ChatPoc._send(app)
+    assert len(app.blocks) == 1, (
+        "la question part au cloud : le terme doit être proposé"
+    )
+    candidates = app.blocks[0][2]
+    assert candidates and candidates[0]["term"] == "ECM"
+    assert app.blocks[0][1] == [], "aucun élément joint ne part"
+    assert not app.dispatched, "l'envoi attend la validation du bloc"
+
+
+def test_send_isolated_local_goes_direct():
+    """S6 : en local isolé, envoi direct (rien à valider), comme
+    d'habitude : le mode change ce qui est envoyé, pas la validation."""
+    app = _FakeSendApp(backend="ollama", selected_text="CONTENU SECRET")
+    app.isolated_mode = True
+    poc.ChatPoc._send(app)
+    assert not app.blocks
+    assert app.dispatched == [("ma question", "ollama")]
+
+
+def test_dispatch_send_isolated_sends_no_history_nor_context():
+    """S6 : source-scan : _dispatch_send envoie un historique VIDE et
+    exclut le contexte quand le mode isolé est armé ; la trace debug le
+    dit pour le diagnostic terrain."""
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert "send_history = []" in source, (
+        "question isolée : aucun message d'historique ne doit partir"
+    )
+    assert 'pseudo_context = "" if isolated else self.selected_text' in source, (
+        "question isolée : le contexte ne doit pas partir, même pseudonymisé"
+    )
+    assert "question isolée (aucun historique envoyé)" in source, (
+        "la trace debug doit distinguer un envoi isolé"
+    )
+
+
+def test_show_transparency_preview_isolated_shows_empty_send():
+    """S6 : clic sur la ligne S5 en mode isolé -> l'aperçu montre
+    l'envoi réel : historique vide, contexte absent, ligne dédiée ; le
+    contenu local ne doit pas fuir dans l'aperçu."""
+
+    class FakeApp:
+        def __init__(self):
+            self.backend = "mistral"
+            self.config = {}
+            self.history = [poc.history_entry("user", "QUESTION MEMORISEE", "mistral")]
+            self.selected_text = "CONTEXT-secret"
+            self.attached_images = []
+            self._pseudo_table = {}
+            self.isolated_mode = True
+            self.appended = []
+
+        def _append(self, text, tag):
+            self.appended.append((text, tag))
+
+    app = FakeApp()
+    poc.ChatPoc._show_transparency_preview(app)
+    text, tag = app.appended[0]
+    assert tag == "meta"
+    assert "Mode question isolée" in text
+    assert "Historique envoyé : vide" in text
+    assert "Contexte joint : aucun" in text
+    assert "QUESTION MEMORISEE" not in text
+    assert "CONTEXT-secret" not in text
+
+
+def test_build_ui_has_isolated_toggle():
+    """S6 : source-scan : le bouton 📍 existe dans la barre outils et
+    pointe vers _toggle_isolated."""
+    source = inspect.getsource(poc.ChatPoc._build_ui)
+    assert "📍 Question isolée" in source
+    assert "_toggle_isolated" in source
+
+
+def test_isolated_mode_never_persisted():
+    """S6 : l'état isolé est de SESSION uniquement : aucune méthode qui
+    écrit config.json ne doit le mentionner (impact config.json :
+    AUCUN, comme annoncé pour le test terrain)."""
+    for _name, method in inspect.getmembers(poc.ChatPoc, inspect.isfunction):
+        source = inspect.getsource(method)
+        if "save_config(" in source:
+            assert "isolated" not in source, (
+                f"{_name} écrit la config : l'état isolé n'y a pas sa place"
+            )
+    from mistraldepoche import config as config_module
+    config_source = inspect.getsource(config_module)
+    assert "isolated" not in config_source, (
+        "le module config ne connaît pas l'état isolé (jamais persisté)"
+    )

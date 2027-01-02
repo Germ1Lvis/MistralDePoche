@@ -819,7 +819,10 @@ def history_for_api(history: list, backend: str, pseudo_table: dict = None) -> l
     return out
 
 
-def transparency_line(backend: str, mode: str, history: list, context_len: int) -> str:
+def transparency_line(
+    backend: str, mode: str, history: list, context_len: int,
+    isolated: bool = False,
+) -> str:
     """S5 (V1.4, ADR-27) : ligne de transparence PERMANENTE.
 
     Affiche en continu ce qui partira au prochain envoi : la longueur du
@@ -828,8 +831,18 @@ def transparency_line(backend: str, mode: str, history: list, context_len: int) 
     mémoire, le cloud ne voit que ses propres échanges). Quand le filtre
     réduit l'envoi, le format « envoyés/total » rappelle que la mémoire
     locale (🧹, ↩️) est plus riche que ce qui part. Le clic ouvre
-    l'aperçu complet (_show_transparency_preview)."""
+    l'aperçu complet (_show_transparency_preview).
+
+    S6 (ADR-29) : question isolée armée -> ni contexte ni historique ne
+    partiront, quel que soit le backend ou le mode : la ligne le dit
+    explicitement au lieu d'afficher des compteurs qui ne partira pas.
+    """
     label = "☁️ CLOUD" if backend == "mistral" else "🖥️ LOCAL"
+    if isolated:
+        return (
+            f"📤 Prochain envoi {label} : question isolée (aucun contexte, "
+            "aucun historique) (clic : aperçu de ce qui part)"
+        )
     sent = len(history_for_backend(history, backend, mode))
     total = len(history)
     context_part = f"contexte {context_len} car." if context_len else "aucun contexte"
@@ -846,7 +859,7 @@ def transparency_line(backend: str, mode: str, history: list, context_len: int) 
 def transparency_preview_lines(
     backend: str, mode: str, history: list, context_text: str,
     system_prompt: str, pseudo_notes: list = None, image_names: list = None,
-    pseudo_table: dict = None,
+    pseudo_table: dict = None, isolated: bool = False,
 ) -> list:
     """S5 (V1.4, ADR-27) : aperçu COMPLET de ce qui part au prochain envoi.
 
@@ -857,15 +870,30 @@ def transparency_preview_lines(
     pseudonymisé si la table est active), déclaration des pseudonymes,
     images jointes. La question s'ajoute au moment de l'envoi : elle
     n'existe pas encore. Fidélité E08 : on montre ce qui part, pas la
-    version locale."""
+    version locale.
+
+    S6 (ADR-29) : question isolée armée -> l'aperçu reste fidèle à
+    l'envoi réel : historique vide, contexte absent, ligne dédiée pour
+    dire que rien d'autre que la question ne partira.
+    """
     label = "☁️ CLOUD" if backend == "mistral" else "🖥️ LOCAL"
     lines = [f"📤 Aperçu de ce qui part au prochain envoi ({label}) :", ""]
     lines.append(f"— Prompt système actif ({len(system_prompt)} car.) :")
     lines.append(f"    {system_prompt}")
     lines.append("")
-    send_history = history_for_api(
-        history_for_backend(history, backend, mode), backend, pseudo_table
-    )
+    if isolated:
+        lines.append(
+            "— Mode question isolée : ni contexte ni historique ne "
+            "partiront, quelle que soit la mémoire locale."
+        )
+        send_history = []
+        # Fidélité E08 : même si l'appelant passe encore le contexte
+        # local, il ne part pas : l'aperçu ne doit pas le montrer.
+        context_text = ""
+    else:
+        send_history = history_for_api(
+            history_for_backend(history, backend, mode), backend, pseudo_table
+        )
     if send_history:
         shown = (
             f"— Historique envoyé ({len(send_history)} message(s)"
@@ -1419,6 +1447,12 @@ class ChatPoc(tk.Tk):
         # de validation inline (bloc S4) sont dans _inline_pseudo.
         self._pseudo_table: dict = {}
         self._inline_pseudo = None
+        # S6 (V1.4, ADR-29) : question isolée armée (bouton 📍) : le
+        # prochain envoi partira SANS contexte ni historique, pour le
+        # cloud comme pour le local (intention sur la RÉPONSE : une
+        # question nue, non influencée par la conversation). État de
+        # session uniquement, jamais persisté dans config.json.
+        self.isolated_mode = False
         # ADR-20 : relais des 2e lancements (mono-instance) ; l'erreur du
         # poll n'est affichée qu'une fois par changement.
         self._relay_last_error = ""
@@ -1565,6 +1599,15 @@ class ChatPoc(tk.Tk):
             tools, text="↩️ Retirer le dernier échange",
             command=self._forget_last, relief="groove", cursor="hand2",
         ).pack(side="left", padx=(6, 0))
+        # S6 (V1.4, ADR-29) : question isolée. Toggle STICKY (reste armé
+        # jusqu'au 2e clic) : une question ponctuelle comme une série ;
+        # l'état reste visible sur le bouton et sur la ligne S5.
+        self.isolated_btn = tk.Button(
+            tools, text="📍 Question isolée",
+            command=self._toggle_isolated, relief="groove", cursor="hand2",
+        )
+        self.isolated_btn.pack(side="left", padx=(6, 0))
+        self._refresh_isolated_button()
         if IS_WINDOWS:
             tk.Button(
                 tools, text="📷 Coller une image",
@@ -2534,6 +2577,42 @@ class ChatPoc(tk.Tk):
 
         _bind_wheel(window)
 
+    def _toggle_isolated(self):
+        """S6 (V1.4, ADR-29) : arme ou désarme la question isolée.
+
+        Armée : CHAQUE envoi (cloud ou local) part sans contexte joint
+        et sans historique ; l'échange reste mémorisé normalement
+        ensuite. Sticky par prudence E08 : le mode reste armé jusqu'au
+        2e clic, un désarmement automatique après un envoi risquerait
+        de partager l'historique sans que Germain l'ait décidé."""
+        self.isolated_mode = not getattr(self, "isolated_mode", False)
+        self._refresh_isolated_button()
+        if self.isolated_mode:
+            self._append(
+                "📍 Question isolée activée : le prochain envoi partira "
+                "sans contexte ni historique.\n\n",
+                "meta",
+            )
+        else:
+            self._append(
+                "📍 Question isolée désactivée : les prochains envois "
+                "repartent avec le contexte et l'historique.\n\n",
+                "meta",
+            )
+        # S5 (ADR-27) : ce qui part au prochain envoi vient de changer.
+        self._refresh_transparency()
+
+    def _refresh_isolated_button(self):
+        """S6 : l'état du toggle doit se voir sans ambiguïté (label et
+        couleur), tolérant avant la construction du bouton."""
+        button = getattr(self, "isolated_btn", None)
+        if button is None:
+            return
+        if getattr(self, "isolated_mode", False):
+            button.config(text="📍 Question isolée : ACTIVE", bg=ACCENT, fg="white")
+        else:
+            button.config(text="📍 Question isolée", bg=BG, fg="black")
+
     def _refresh_transparency(self):
         """S5 (V1.4, ADR-27) : met à jour la ligne permanente. Tolérant
         avant la construction du label (les appels peuvent venir de
@@ -2544,6 +2623,7 @@ class ChatPoc(tk.Tk):
         label.config(text=transparency_line(
             self.backend, cloud_history_mode(self.config), self.history,
             len(self.selected_text or ""),
+            isolated=getattr(self, "isolated_mode", False),
         ))
 
     def _show_transparency_preview(self):
@@ -2553,11 +2633,13 @@ class ChatPoc(tk.Tk):
         (pseudonymisé si la table est active et qu'on part en cloud),
         et l'historique affiche les versions cloud."""
         mode = cloud_history_mode(self.config)
-        context_text = self.selected_text or ""
+        isolated = getattr(self, "isolated_mode", False)
+        context_text = "" if isolated else (self.selected_text or "")
         pseudo_notes = None
         pseudo_table = None
         if self.backend == "mistral" and self._pseudo_table:
-            context_text = apply_pseudonyms(context_text, self._pseudo_table)
+            if context_text:
+                context_text = apply_pseudonyms(context_text, self._pseudo_table)
             pseudo_notes = pseudo_declaration_lines(self._pseudo_table)
             # S4.2 (ADR-28) : l'aperçu montre l'historique partagé tel
             # qu'il part, pseudonymisé à la volée.
@@ -2566,6 +2648,7 @@ class ChatPoc(tk.Tk):
             self.backend, mode, self.history, context_text,
             effective_system_prompt(self.config), pseudo_notes,
             [img["name"] for img in self.attached_images], pseudo_table,
+            isolated=isolated,
         )
         self._append("\n".join(lines) + "\n\n", "meta")
 
@@ -2854,7 +2937,13 @@ class ChatPoc(tk.Tk):
         # attend le clic, plus de popup modale. Un message texte seul part
         # directement, avec le rappel habituel.
         image_names = [img["name"] for img in self.attached_images]
-        elements = online_elements_summary(image_names, len(self.selected_text or ""))
+        # S6 (V1.4, ADR-29) : question isolée armée -> ni le contexte
+        # joint ni l'historique ne partiront : le bloc de validation ne
+        # doit donc PAS s'ouvrir pour un contexte qui reste sur la
+        # machine, et le scan S4 ne doit pas le proposer non plus.
+        isolated = getattr(self, "isolated_mode", False)
+        scan_text = "" if isolated else (self.selected_text or "")
+        elements = online_elements_summary(image_names, len(scan_text))
         # S4 (V1.4, ADR-25) : en cloud avec la pseudonymisation activée,
         # les termes protégés détectés dans la question (ou le texte
         # joint) passent par le bloc de validation inline : un toggle
@@ -2863,15 +2952,21 @@ class ChatPoc(tk.Tk):
         # l'historique LOCAL part aussi au cloud : ses contenus réels
         # sont scannés eux aussi, sinon un terme cité uniquement en
         # local (« ECM ») passait le bloc et fuiait dans l'historique.
+        # S6 : en question isolée, l'historique ne part pas : rien à
+        # scanner de ce côté, la question reste le seul texte candidat.
         shared_texts = []
-        if self.backend == "mistral" and cloud_history_mode(self.config) == CLOUD_HISTORY_FULL:
+        if (
+            not isolated
+            and self.backend == "mistral"
+            and cloud_history_mode(self.config) == CLOUD_HISTORY_FULL
+        ):
             shared_texts = [
                 m["content"]
                 for m in history_for_backend(self.history, "mistral", CLOUD_HISTORY_FULL)
                 if not m.get("cloud_content")
             ]
         pseudo_candidates = pending_pseudonyms(
-            self.config, self._pseudo_table, user_text, self.selected_text,
+            self.config, self._pseudo_table, user_text, scan_text,
             shared_texts,
         )
         if self.backend == "mistral" and (elements or pseudo_candidates):
@@ -3028,18 +3123,30 @@ class ChatPoc(tk.Tk):
         # entrée pseudonymisée sur sa version cloud (cloud_content) :
         # le terme réel ne re-quitte jamais la machine.
         mode = cloud_history_mode(self.config)
+        # S6 (V1.4, ADR-29) : question isolée armée -> l'envoi réel ne
+        # contient NI le contexte joint NI l'historique, quel que soit
+        # le backend : Germain demande une réponse nue, non influencée
+        # par la conversation (l'échange reste ensuite en mémoire).
+        isolated = getattr(self, "isolated_mode", False)
         # S4.2 (ADR-28) : la table passe à history_for_api : en mode
         # « tout partager », chaque entrée LOCALE partagée est
         # pseudonymisée à la volée (jamais stockée dans la mémoire).
-        send_history = history_for_api(
-            history_for_backend(self.history, backend, mode), backend,
-            self._pseudo_table or None,
-        )
-        trace_history = f"historique={len(self.history)} message(s)"
-        if len(send_history) != len(self.history):
-            trace_history += f" dont {len(send_history)} envoyé(s) au cloud"
+        if isolated:
+            send_history = []
+        else:
+            send_history = history_for_api(
+                history_for_backend(self.history, backend, mode), backend,
+                self._pseudo_table or None,
+            )
+        if isolated:
+            trace_history = "question isolée (aucun historique envoyé)"
+        else:
+            trace_history = f"historique={len(self.history)} message(s)"
+            if len(send_history) != len(self.history):
+                trace_history += f" dont {len(send_history)} envoyé(s) au cloud"
         _debug_trace(
-            f"envoi {backend} : contexte={len(self.selected_text or '')} car., "
+            f"envoi {backend} : "
+            f"contexte={0 if isolated else len(self.selected_text or '')} car., "
             f"{trace_history}, "
             f"images={len([i for i in self.attached_images])}"
         )
@@ -3081,13 +3188,15 @@ class ChatPoc(tk.Tk):
         # pseudonymisée en cloud_content pour la cohérence du modèle.
         pseudo_active = backend == "mistral" and bool(self._pseudo_table)
         pseudo_user_text = user_text
-        pseudo_context = self.selected_text
+        # S6 (ADR-29) : question isolée -> le contexte ne part pas, on
+        # n'envoie donc jamais sa version pseudonymisée non plus.
+        pseudo_context = "" if isolated else self.selected_text
         pseudo_notes = []
         if pseudo_active:
             pseudo_user_text = apply_pseudonyms(user_text, self._pseudo_table)
-            if self.selected_text:
+            if pseudo_context:
                 pseudo_context = apply_pseudonyms(
-                    self.selected_text, self._pseudo_table
+                    pseudo_context, self._pseudo_table
                 )
             pseudo_notes = pseudo_declaration_lines(self._pseudo_table)
             self._append(
