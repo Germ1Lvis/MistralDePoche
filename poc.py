@@ -1311,10 +1311,29 @@ class ChatPoc(tk.Tk):
         à jour S2 V1.3 (re-pull des modèles installés avec validation). 
         L'architecture anglais + relais de traduction reste identique quel
         que soit le modèle vision (E11a)."""
-        panel = tk.Toplevel(self)
-        panel.title("Paramètres")
-        panel.configure(bg=BG)
-        panel.transient(self)
+        window = tk.Toplevel(self)
+        window.title("Paramètres")
+        window.configure(bg=BG)
+        window.transient(self)
+        # S3.5 (ADR-24, demande Germain 02/01) : le panneau paramètres
+        # était devenu trop grand : les derniers cadres restaient coupés
+        # en bas de l'écran. Le contenu vit désormais dans un CANVAS
+        # défilant : la fenêtre est dimensionnée après construction
+        # (voir la fin de cette méthode) et capée à la hauteur de
+        # l'écran ; tout reste accessible à la molette et à l'ascenseur.
+        canvas = tk.Canvas(window, bg=BG, highlightthickness=0)
+        scrollbar = tk.Scrollbar(window, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        panel = tk.Frame(canvas, bg=BG)
+        canvas_item = canvas.create_window((0, 0), window=panel, anchor="nw")
+
+        def _panel_scrollregion(_event=None):
+            canvas.itemconfigure(canvas_item, width=canvas.winfo_width())
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        panel.bind("<Configure>", _panel_scrollregion)
 
         machine = tk.LabelFrame(panel, text="Machine", bg=BG, fg="#555")
         machine.pack(fill="x", padx=10, pady=8)
@@ -1834,6 +1853,36 @@ class ChatPoc(tk.Tk):
             ).pack(padx=6, pady=(0, 6))
 
         refresh_models()
+
+        # S3.5 (ADR-24) : dimensionner la fenêtre APRÈS la construction
+        # du contenu (update_idletasks calcule la taille demandée par
+        # chaque cadre), caper la hauteur à celle de l'écran (moins les
+        # barres de tâches), puis lier la molette au défilement.
+        panel.update_idletasks()
+        hauteur_demandee = panel.winfo_reqheight()
+        hauteur = min(hauteur_demandee + 12, window.winfo_screenheight() - 140)
+        largeur = min(
+            max(panel.winfo_reqwidth() + 24, 560),
+            window.winfo_screenwidth() - 60,
+        )
+        window.geometry(f"{largeur}x{hauteur}")
+
+        def _on_mousewheel(event):
+            if event.num == 4:
+                canvas.yview_scroll(-1, "units")
+            elif event.num == 5:
+                canvas.yview_scroll(1, "units")
+            elif event.delta:
+                canvas.yview_scroll(-1 * (event.delta // 120), "units")
+
+        def _bind_wheel(widget):
+            widget.bind("<MouseWheel>", _on_mousewheel)
+            widget.bind("<Button-4>", _on_mousewheel)
+            widget.bind("<Button-5>", _on_mousewheel)
+            for child in widget.winfo_children():
+                _bind_wheel(child)
+
+        _bind_wheel(window)
 
     def _set_context(self, text: str):
         self.ctx_text.configure(state="normal")

@@ -83,6 +83,9 @@ Cap : séparation nette contexte local / conversation. Contenu :
   (E09-v1 avancée : table par conversation, switch non systématique),
   S5 transparence ligne + aperçu, S6 question isolée. Une story par lot,
   test terrain entre chaque.
+- S3.5 (imposé par Germain 02/01, retour terrain S3) : le panneau
+  Paramètres devient défilant (ADR-24), les derniers cadres n'étaient
+  plus atteignables à l'écran.
 - Pool : plusieurs conversations conservées (onglets, persistance).
 
 ## V1.5 « Confort » : ergonomie et persistance

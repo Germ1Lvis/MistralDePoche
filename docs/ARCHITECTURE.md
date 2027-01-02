@@ -474,6 +474,29 @@ explicite, persisté dans config.json).
   du mécanisme ADR-12) ; un réglage pour désactiver la validation
   texte (l'arbitrage de Germain dit OBLIGATOIRE).
 
+### ADR-24 : panneau Paramètres défilant (V1.4 S3.5)
+- Décision (imposée par Germain 02/01 après le test terrain S3 : la
+  mise en page du panneau « prend trop de place en hauteur, ce qui
+  cache les derniers » cadres) : le contenu du panneau Paramètres vit
+  dans un CANVAS défilant au lieu d'un Toplevel qui s'allonge sans
+  limite. `_open_models_panel` crée `window` (le Toplevel) + canvas +
+  ascenseur ; `panel` devient la frame de contenu embarquée dans le
+  canvas. À la fin de la construction, `update_idletasks` mesure la
+  taille demandée, la fenêtre est dimensionnée à la demande puis
+  CAPÉE à la hauteur d'écran moins 140 px ; la largeur reste celle du
+  contenu (minimum 560). La molette est liée récursivement à tous les
+  widgets (Windows `<MouseWheel>`, Linux `<Button-4>`/`<Button-5>`,
+  sans assertion OS en dur).
+- La structure interne est INCHANGÉE : les usages de `panel` (parents
+  des cadres Machine, Modèles, Rôles, Réglages, Historique cloud,
+  Menu contextuel, et les `winfo_exists` des callbacks asynchrones)
+  restent valides sur la frame de contenu ; si le Toplevel est
+  détruit, la frame l'est aussi, les callbacks s'arrêtent comme avant.
+- Alternatives écartées : onglets (découpe du panneau et navigation
+  supplémentaire, un simple défilement suffit) ; volets dépliables
+  (complexité de gestion d'état, une section repliée reste cachée) ;
+  les deux à la fois (à réévaluer si le panneau grossit encore).
+
 
 ## Conventions imposées
 
