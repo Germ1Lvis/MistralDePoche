@@ -2017,3 +2017,49 @@ def test_attach_file_dialog_delegates_to_shared_path():
     assert "self._front_window()" in source, (
         "le dialogue remet la fenêtre devant apres le choix"
     )
+
+
+# --- V1.4 S1 (ADR-21) : mémoire du backend dans l'historique ---
+
+def test_history_entry_records_backend():
+    """S1 : un échange mémorisé porte le backend qui l'a traité (fondation
+    du filtre S2 : pour filtrer, il faut d'abord se souvenir)."""
+    entry = poc.history_entry("user", "ma question", "mistral")
+    assert entry == {"role": "user", "content": "ma question", "backend": "mistral"}
+    entry2 = poc.history_entry("assistant", "ma réponse", "ollama")
+    assert entry2["backend"] == "ollama"
+
+
+def test_build_messages_never_leaks_history_metadata():
+    """ADR-21, piège repéré à l'implémentation : build_messages passait
+    l'historique TEL QUEL dans le payload ; la clé locale « backend »
+    serait partie vers l'API. Seuls role et content doivent partir."""
+    history = [
+        poc.history_entry("user", "Q1", "mistral"),
+        poc.history_entry("assistant", "R1", "ollama"),
+        {"role": "user", "content": "Q2", "backend": "ollama", "piège": "x"},
+    ]
+    messages = build_messages("", history, "Q3")
+    for m in messages:
+        assert set(m.keys()) == {"role", "content"}, (
+            "aucune métadonnée locale de l'historique ne doit atteindre l'API"
+        )
+    assert [m["content"] for m in messages[1:-1]] == ["Q1", "R1", "Q2"], (
+        "le contenu de l'historique passe intégralement (comportement "
+        "inchangé tant que S2 n'est pas livré)"
+    )
+
+
+def test_dispatch_send_records_backend_on_both_sides():
+    """La question ET la réponse de chaque échange mémorisent le backend
+    qui les a traitées (S1, ADR-21)."""
+    source = inspect.getsource(poc.ChatPoc._dispatch_send)
+    assert 'history_entry("user", user_text, backend)' in source, (
+        "la question mémorisée doit porter son backend"
+    )
+    assert 'history_entry("assistant", reply_text, backend)' in source, (
+        "la réponse mémorisée doit porter son backend"
+    )
+    assert '{"role": "user", "content": user_text}' not in source, (
+        "plus d'entrée d'historique sans backend"
+    )
